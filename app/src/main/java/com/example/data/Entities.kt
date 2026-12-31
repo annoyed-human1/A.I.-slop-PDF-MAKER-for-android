@@ -13,6 +13,7 @@ import androidx.room.Relation
 data class DocumentEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
+    val pageNumberJson: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

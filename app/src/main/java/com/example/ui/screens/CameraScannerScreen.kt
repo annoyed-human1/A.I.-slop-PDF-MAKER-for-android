@@ -18,6 +18,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -38,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CropFree
@@ -57,10 +60,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,10 +78,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -84,9 +92,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.CameraScanMode
 import com.example.data.CropQuad
 import com.example.engine.DocumentCornerDetector
 import com.example.ui.CameraMode
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -102,6 +112,7 @@ fun CameraScannerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -132,14 +143,23 @@ fun CameraScannerScreen(
 
     val capturedItems = remember { mutableStateListOf<Pair<String, CropQuad?>>() }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
-    var autoDetectEnabled by remember { mutableStateOf(true) }
+    var scanMode by remember { mutableStateOf(CameraScanMode.AUTO_CAPTURE) }
     var detectedQuad by remember { mutableStateOf<CropQuad?>(null) }
-    var analysisAspect by remember { mutableStateOf(3f / 4f) }
+    var detectionConfidence by remember { mutableFloatStateOf(0f) }
+    var stabilityProgress by remember { mutableFloatStateOf(0f) }
+    var analysisAspect by remember { mutableFloatStateOf(3f / 4f) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+    var showShutterFlash by remember { mutableStateOf(false) }
+
+    val detectEnabled = scanMode != CameraScanMode.MANUAL
+    val currentScanMode by rememberUpdatedState(scanMode)
+    val currentIsCapturing by rememberUpdatedState(isCapturing)
+    val currentDetectedQuad by rememberUpdatedState(detectedQuad)
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val lastAnalysisTs = remember { AtomicLong(0L) }
+    val cornerTracker = remember { DocumentCornerDetector.CornerTracker() }
 
     DisposableEffect(Unit) {
         onDispose { analysisExecutor.shutdownNow() }
@@ -156,9 +176,21 @@ fun CameraScannerScreen(
         imageCapture.flashMode = flashMode
     }
 
-    LaunchedEffect(autoDetectEnabled) {
-        if (!autoDetectEnabled) {
+    LaunchedEffect(showShutterFlash) {
+        if (showShutterFlash) {
+            delay(130)
+            showShutterFlash = false
+        }
+    }
+
+    LaunchedEffect(scanMode) {
+        if (scanMode == CameraScanMode.MANUAL) {
+            cornerTracker.reset()
             detectedQuad = null
+            detectionConfidence = 0f
+            stabilityProgress = 0f
+        } else if (scanMode == CameraScanMode.EDGE_GUIDE) {
+            stabilityProgress = 0f
         }
     }
 
@@ -168,26 +200,66 @@ fun CameraScannerScreen(
         }
     }
 
+    fun performCapture(forceManualQuad: Boolean = false) {
+        if (currentIsCapturing || !hasCameraPermission || cameraError != null) return
+        isCapturing = true
+        showShutterFlash = true
+        cornerTracker.markCaptured(cooldownMs = 1900L)
+        stabilityProgress = 0f
+        val capturedQuad = if (!forceManualQuad && currentScanMode != CameraScanMode.MANUAL) {
+            currentDetectedQuad
+        } else {
+            null
+        }
+        val outFile = createTempFile()
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        imageCapture.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    isCapturing = false
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val entry = outFile.absolutePath to capturedQuad
+                    if (isSingleShot) {
+                        onCapturedFilesConfirmed(listOf(entry))
+                    } else {
+                        capturedItems.add(entry)
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isCapturing = false
+                    outFile.delete()
+                }
+            },
+        )
+    }
+
+    val currentPerformCapture by rememberUpdatedState(::performCapture)
+
     BackHandler(onBack = onCancel)
 
     val modeLabel = when (mode) {
-        is CameraMode.CreateNewDocument -> "Scan Document"
+        is CameraMode.CreateNewDocument -> "Smart Scan"
         is CameraMode.InsertPages -> "Insert Page"
         is CameraMode.RetakePage -> "Retake Page ${mode.pageIndex + 1}"
     }
 
-    val accentColor = MaterialTheme.colorScheme.primary
     val detectedGreen = Color(0xFF22C55E)
+    val lockingAmber = Color(0xFFF59E0B)
+    val accentColor = MaterialTheme.colorScheme.primary
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .testTag("camera_scanner_screen"),
     ) {
         if (hasCameraPermission && cameraError == null) {
             var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
-            DisposableEffect(lifecycleOwner, previewViewRef, autoDetectEnabled) {
+            DisposableEffect(lifecycleOwner, previewViewRef, detectEnabled) {
                 val view = previewViewRef ?: return@DisposableEffect onDispose {}
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -200,26 +272,37 @@ fun CameraScannerScreen(
                             }
                             provider.unbindAll()
 
-                            if (autoDetectEnabled) {
+                            if (detectEnabled) {
                                 val analyzer = ImageAnalysis.Builder()
                                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                     .build()
                                 analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
                                     try {
                                         val now = System.currentTimeMillis()
-                                        if (now - lastAnalysisTs.get() >= 100L) {
+                                        if (now - lastAnalysisTs.get() >= 85L && !currentIsCapturing) {
                                             lastAnalysisTs.set(now)
                                             val rot = ((imageProxy.imageInfo.rotationDegrees % 360) + 360) % 360
                                             val uprightW = if (rot == 90 || rot == 270) imageProxy.height else imageProxy.width
                                             val uprightH = if (rot == 90 || rot == 270) imageProxy.width else imageProxy.height
                                             val aspect = if (uprightH > 0) uprightW.toFloat() / uprightH.toFloat() else 0.75f
-                                            val rawQuad = DocumentCornerDetector.detectFromImageProxy(imageProxy)
+
+                                            val rawResult = DocumentCornerDetector.detectFromImageProxy(imageProxy)
+                                            val tracked = cornerTracker.update(rawResult)
+
                                             mainExecutor.execute {
                                                 analysisAspect = aspect
-                                                detectedQuad = if (rawQuad != null) {
-                                                    DocumentCornerDetector.smoothQuad(detectedQuad, rawQuad, alpha = 0.36f)
+                                                detectedQuad = tracked.quad
+                                                detectionConfidence = tracked.confidence
+                                                stabilityProgress = if (currentScanMode == CameraScanMode.AUTO_CAPTURE) {
+                                                    tracked.stabilityProgress
                                                 } else {
-                                                    null
+                                                    0f
+                                                }
+                                                if (tracked.readyToAutoCapture &&
+                                                    currentScanMode == CameraScanMode.AUTO_CAPTURE &&
+                                                    !currentIsCapturing
+                                                ) {
+                                                    currentPerformCapture(false)
                                                 }
                                             }
                                         }
@@ -249,7 +332,11 @@ fun CameraScannerScreen(
                     mainExecutor,
                 )
                 onDispose {
-                    runCatching { cameraProviderFuture.get().unbindAll() }
+                    runCatching {
+                        if (cameraProviderFuture.isDone) {
+                            cameraProviderFuture.get().unbindAll()
+                        }
+                    }
                 }
             }
 
@@ -267,9 +354,19 @@ fun CameraScannerScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Live Auto-Detected Document Polygon OR Manual Reticle Guides
+            // Live 4-Corner Polygon Overlay (with confidence tint + corner handles) OR Manual Reticle
+            val animatedPolyColor by animateColorAsState(
+                targetValue = when {
+                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.35f -> detectedGreen
+                    detectionConfidence >= 0.56f -> detectedGreen
+                    else -> lockingAmber
+                },
+                animationSpec = tween(180),
+                label = "poly_color",
+            )
+
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val activeQuad = if (autoDetectEnabled) detectedQuad else null
+                val activeQuad = if (detectEnabled) detectedQuad else null
                 if (activeQuad != null) {
                     val viewAspect = if (size.height > 0f) size.width / size.height else 0.56f
                     val (drawW, drawH) = if (analysisAspect > viewAspect) {
@@ -289,19 +386,19 @@ fun CameraScannerScreen(
                         lineTo(pts[3].x, pts[3].y)
                         close()
                     }
-                    drawPath(path, color = detectedGreen.copy(alpha = 0.22f))
+                    drawPath(path, color = animatedPolyColor.copy(alpha = 0.20f))
                     drawPath(
                         path = path,
-                        color = detectedGreen,
+                        color = animatedPolyColor,
                         style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                     pts.forEach { pt ->
-                        drawCircle(Color.White, radius = 9.dp.toPx(), center = pt)
-                        drawCircle(detectedGreen, radius = 6.dp.toPx(), center = pt)
+                        drawCircle(Color.White, radius = 9.5.dp.toPx(), center = pt)
+                        drawCircle(animatedPolyColor, radius = 6.dp.toPx(), center = pt)
                     }
                 } else {
                     val marginX = size.width * 0.08f
-                    val marginYTop = size.height * 0.18f
+                    val marginYTop = size.height * 0.20f
                     val marginYBottom = size.height * 0.24f
                     val left = marginX
                     val right = size.width - marginX
@@ -309,31 +406,37 @@ fun CameraScannerScreen(
                     val bottom = size.height - marginYBottom
                     val cornerLen = 36.dp.toPx()
                     val strokeW = 3.dp.toPx()
-                    val guideColor = Color.White.copy(alpha = if (autoDetectEnabled) 0.55f else 0.88f)
+                    val guideColor = Color.White.copy(alpha = if (detectEnabled) 0.55f else 0.88f)
 
                     drawRect(
-                        color = Color.Black.copy(alpha = 0.20f),
+                        color = Color.Black.copy(alpha = 0.22f),
                         topLeft = Offset.Zero,
                         size = Size(size.width, top),
                     )
                     drawRect(
-                        color = Color.Black.copy(alpha = 0.20f),
+                        color = Color.Black.copy(alpha = 0.22f),
                         topLeft = Offset(0f, bottom),
                         size = Size(size.width, size.height - bottom),
                     )
 
                     drawLine(guideColor, Offset(left, top), Offset(left + cornerLen, top), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(left, top), Offset(left, top + cornerLen), strokeW, StrokeCap.Round)
-
                     drawLine(guideColor, Offset(right, top), Offset(right - cornerLen, top), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(right, top), Offset(right, top + cornerLen), strokeW, StrokeCap.Round)
-
                     drawLine(guideColor, Offset(left, bottom), Offset(left + cornerLen, bottom), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(left, bottom), Offset(left, bottom - cornerLen), strokeW, StrokeCap.Round)
-
                     drawLine(guideColor, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeW, StrokeCap.Round)
                 }
+            }
+
+            // Brief white flash feedback on auto/manual capture
+            if (showShutterFlash) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White.copy(alpha = 0.55f)),
+                )
             }
         } else {
             Column(
@@ -398,7 +501,7 @@ fun CameraScannerScreen(
             }
         }
 
-        // Top Bar Controls + Auto/Manual Corner Detection Toggle
+        // Top Bar Controls + In-App 3-Mode Scanner Selector
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -413,7 +516,7 @@ fun CameraScannerScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.48f),
+                    color = Color.Black.copy(alpha = 0.50f),
                 ) {
                     IconButton(
                         onClick = onCancel,
@@ -427,38 +530,40 @@ fun CameraScannerScreen(
                     }
                 }
 
-                // Auto / Manual Corner Detect Toggle Pill
+                // 3-Mode Built-in Scanner Switcher (Auto Scan / Edge Detect / Manual)
                 if (hasCameraPermission && cameraError == null) {
-                    val pillColor by animateColorAsState(
-                        targetValue = if (autoDetectEnabled) accentColor else Color.Black.copy(alpha = 0.56f),
-                        label = "detect_pill_color",
-                    )
                     Surface(
-                        onClick = { autoDetectEnabled = !autoDetectEnabled },
-                        shape = RoundedCornerShape(22.dp),
-                        color = pillColor,
-                        border = BorderStroke(
-                            1.dp,
-                            Color.White.copy(alpha = if (autoDetectEnabled) 0.4f else 0.25f),
-                        ),
-                        modifier = Modifier.testTag("camera_auto_detect_toggle"),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.Black.copy(alpha = 0.58f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.testTag("camera_mode_selector"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Icon(
-                                imageVector = if (autoDetectEnabled) Icons.Outlined.AutoFixHigh else Icons.Outlined.CropFree,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (autoDetectEnabled) "Auto Corners: ON" else "Manual Mode",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White,
-                            )
+                            CameraScanMode.entries.forEach { option ->
+                                val selected = scanMode == option
+                                Surface(
+                                    onClick = { scanMode = option },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (selected) accentColor else Color.Transparent,
+                                    modifier = Modifier.testTag("camera_mode_${option.name.lowercase()}"),
+                                ) {
+                                    Text(
+                                        text = when (option) {
+                                            CameraScanMode.AUTO_CAPTURE -> "Auto"
+                                            CameraScanMode.EDGE_GUIDE -> "Edges"
+                                            CameraScanMode.MANUAL -> "Manual"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -477,7 +582,7 @@ fun CameraScannerScreen(
 
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.48f),
+                    color = Color.Black.copy(alpha = 0.50f),
                 ) {
                     IconButton(
                         onClick = {
@@ -505,194 +610,245 @@ fun CameraScannerScreen(
             if (hasCameraPermission && cameraError == null) {
                 Spacer(Modifier.height(8.dp))
                 val statusText = when {
-                    !autoDetectEnabled -> "Manual mode · adjust corners later in Resize"
-                    detectedQuad != null -> "Page corners locked"
-                    else -> "Point camera at a document page"
+                    scanMode == CameraScanMode.MANUAL -> "Manual frame · crop later in Resize"
+                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.7f -> "Hold steady — snapping…"
+                    scanMode == CameraScanMode.AUTO_CAPTURE && detectedQuad != null -> "4 corners detected — hold steady"
+                    scanMode == CameraScanMode.EDGE_GUIDE && detectedQuad != null -> "Corners locked — tap shutter"
+                    else -> "Align a document page inside the frame"
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (autoDetectEnabled && detectedQuad != null) {
-                        detectedGreen.copy(alpha = 0.85f)
-                    } else {
-                        Color.Black.copy(alpha = 0.48f)
+                    color = when {
+                        detectEnabled && stabilityProgress >= 0.5f -> detectedGreen.copy(alpha = 0.88f)
+                        detectEnabled && detectedQuad != null -> Color.Black.copy(alpha = 0.65f)
+                        else -> Color.Black.copy(alpha = 0.48f)
                     },
                 ) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
+                    Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (detectEnabled) Icons.Outlined.AutoFixHigh else Icons.Outlined.CropFree,
+                            contentDescription = null,
+                            tint = if (detectEnabled && detectedQuad != null) Color.White else Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
                 }
             }
         }
 
         // Bottom Controls
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.48f))
+                .background(Color.Black.copy(alpha = 0.54f))
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(
-                onClick = {
-                    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    if (isSingleShot) singleGalleryLauncher.launch(req) else multiGalleryLauncher.launch(req)
-                },
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.16f),
-                modifier = Modifier
-                    .size(54.dp)
-                    .testTag("camera_gallery_btn"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Outlined.PhotoLibrary,
-                        contentDescription = stringResource(R.string.cd_gallery_pick),
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp),
+            if (!isSingleShot && capturedItems.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${capturedItems.size} page${if (capturedItems.size == 1) "" else "s"} ready",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
                     )
+                    Surface(
+                        onClick = {
+                            val removed = capturedItems.removeAt(capturedItems.lastIndex)
+                            runCatching { File(removed.first).delete() }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier.testTag("camera_undo_last_btn"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "Undo last capture",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Undo Last",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                    }
                 }
             }
 
-            val shutterScale by animateFloatAsState(
-                targetValue = if (isCapturing) 0.88f else 1f,
-                animationSpec = spring(dampingRatio = 0.55f),
-                label = "shutter_scale",
-            )
-            Surface(
-                onClick = {
-                    if (isCapturing || !hasCameraPermission || cameraError != null) return@Surface
-                    isCapturing = true
-                    val capturedQuad = if (autoDetectEnabled) detectedQuad else null
-                    val outFile = createTempFile()
-                    val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
-                    imageCapture.takePicture(
-                        outputOptions,
-                        ContextCompat.getMainExecutor(context),
-                        object : ImageCapture.OnImageSavedCallback {
-                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                isCapturing = false
-                                val entry = outFile.absolutePath to capturedQuad
-                                if (isSingleShot) {
-                                    onCapturedFilesConfirmed(listOf(entry))
-                                } else {
-                                    capturedItems.add(entry)
-                                }
-                            }
-
-                            override fun onError(exception: ImageCaptureException) {
-                                isCapturing = false
-                                outFile.delete()
-                            }
-                        },
-                    )
-                },
-                shape = CircleShape,
-                color = Color.Transparent,
-                border = BorderStroke(
-                    4.dp,
-                    if (autoDetectEnabled && detectedQuad != null) detectedGreen else Color.White,
-                ),
-                modifier = Modifier
-                    .size(76.dp)
-                    .scale(shutterScale)
-                    .testTag("camera_shutter_btn"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
-            }
-
-            if (!isSingleShot && capturedItems.isNotEmpty()) {
                 Surface(
-                    onClick = { onCapturedFilesConfirmed(capturedItems.toList()) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        if (isSingleShot) singleGalleryLauncher.launch(req) else multiGalleryLauncher.launch(req)
+                    },
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.16f),
                     modifier = Modifier
-                        .height(54.dp)
-                        .testTag("camera_done_btn"),
+                        .size(54.dp)
+                        .testTag("camera_gallery_btn"),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AsyncImage(
-                            model = File(capturedItems.last().first),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "${capturedItems.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(4.dp))
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = stringResource(R.string.action_done),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
+                            Icons.Outlined.PhotoLibrary,
+                            contentDescription = stringResource(R.string.cd_gallery_pick),
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }
-            } else {
-                Surface(
-                    onClick = {
-                        if (isCapturing || !hasCameraPermission || cameraError != null) return@Surface
-                        isCapturing = true
-                        val outFile = createTempFile()
-                        val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
-                        imageCapture.takePicture(
-                            outputOptions,
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                    isCapturing = false
-                                    onAnalyzeWithAi(outFile.absolutePath)
-                                }
 
-                                override fun onError(exception: ImageCaptureException) {
-                                    isCapturing = false
-                                    outFile.delete()
-                                }
-                            },
-                        )
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primary,
+                // Shutter button with live Auto-Capture stability progress ring
+                val shutterScale by animateFloatAsState(
+                    targetValue = if (isCapturing) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.55f),
+                    label = "shutter_scale",
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .height(54.dp)
-                        .testTag("camera_ai_snap_btn"),
+                        .size(84.dp)
+                        .scale(shutterScale),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = 4.5.dp.toPx()
+                        drawCircle(
+                            color = if (detectEnabled && detectedQuad != null) {
+                                detectedGreen.copy(alpha = 0.4f)
+                            } else {
+                                Color.White.copy(alpha = 0.9f)
+                            },
+                            style = Stroke(width = stroke),
+                        )
+                        if (scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress > 0.02f) {
+                            drawArc(
+                                color = detectedGreen,
+                                startAngle = -90f,
+                                sweepAngle = 360f * stabilityProgress.coerceIn(0f, 1f),
+                                useCenter = false,
+                                style = Stroke(width = stroke + 1.5.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { performCapture(forceManualQuad = false) },
+                        shape = CircleShape,
+                        color = Color.White,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .testTag("camera_shutter_btn"),
+                    ) {}
+                }
+
+                if (!isSingleShot && capturedItems.isNotEmpty()) {
+                    Surface(
+                        onClick = { onCapturedFilesConfirmed(capturedItems.toList()) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("camera_done_btn"),
                     ) {
-                        Icon(
-                            Icons.Outlined.AutoFixHigh,
-                            contentDescription = "AI Smart Scan",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "AI",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AsyncImage(
+                                model = File(capturedItems.last().first),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${capturedItems.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = stringResource(R.string.action_done),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = {
+                            if (isCapturing || !hasCameraPermission || cameraError != null) return@Surface
+                            isCapturing = true
+                            val outFile = createTempFile()
+                            val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
+                            imageCapture.takePicture(
+                                outputOptions,
+                                ContextCompat.getMainExecutor(context),
+                                object : ImageCapture.OnImageSavedCallback {
+                                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                        isCapturing = false
+                                        onAnalyzeWithAi(outFile.absolutePath)
+                                    }
+
+                                    override fun onError(exception: ImageCaptureException) {
+                                        isCapturing = false
+                                        outFile.delete()
+                                    }
+                                },
+                            )
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .height(54.dp)
+                            .testTag("camera_ai_snap_btn"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = "AI Smart Scan",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "AI",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
                     }
                 }
             }

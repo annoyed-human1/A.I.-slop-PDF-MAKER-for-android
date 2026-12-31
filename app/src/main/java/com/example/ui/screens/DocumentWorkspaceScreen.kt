@@ -8,10 +8,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -33,14 +46,23 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +85,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -80,7 +105,9 @@ import com.example.data.ExportQuality
 import com.example.data.FilterPreset
 import com.example.data.InsertPosition
 import com.example.data.MarkupItem
+import com.example.data.OverlaySerializer
 import com.example.data.PageEntity
+import com.example.data.PageNumberConfig
 import com.example.data.PageSizeOption
 import com.example.data.TextOverlayItem
 import com.example.engine.ImagePipeline
@@ -89,6 +116,7 @@ import com.example.ui.ExportState
 import com.example.ui.sheets.ExportPdfSheet
 import com.example.ui.sheets.InsertPageSheet
 import com.example.ui.sheets.InsertScanEngine
+import com.example.ui.sheets.PageNumberSheet
 import com.example.ui.sheets.ReorderPanelScreen
 import com.example.ui.sheets.RetakePageSheet
 import com.example.ui.sheets.RetakeScanEngine
@@ -118,10 +146,9 @@ fun DocumentWorkspaceScreen(
     onConsumeRequestedPageIndex: () -> Unit,
     onBack: () -> Unit,
     onRenameDocument: (String) -> Unit,
-    onLaunchMlKitInsert: (InsertPosition, Int) -> Unit,
+    onUpdatePageNumberConfig: (PageNumberConfig) -> Unit,
     onLaunchAiInsert: (InsertPosition, Int) -> Unit,
     onLaunchAiSmartFixPage: (PageEntity, Int) -> Unit,
-    onLaunchMlKitRetake: (Long, Boolean) -> Unit,
     onLaunchCamera: (CameraMode) -> Unit,
     onInsertPagesFromGallery: (InsertPosition, Int, List<Uri>) -> Unit,
     onRetakePageFromGallery: (Long, Uri, Boolean) -> Unit,
@@ -145,6 +172,9 @@ fun DocumentWorkspaceScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val pages = documentWithPages.sortedPages
+    val pageNumberConfig = remember(documentWithPages.document.pageNumberJson) {
+        OverlaySerializer.decodePageNumberConfig(documentWithPages.document.pageNumberJson)
+    }
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
 
     var activeOverlay by remember { mutableStateOf(ActiveEditorOverlay.NONE) }
@@ -152,6 +182,9 @@ fun DocumentWorkspaceScreen(
     var showRetakeSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showInsertPopup by remember { mutableStateOf(false) }
+    var popupSourceEngine by remember { mutableStateOf(InsertScanEngine.STUDIO_CAMERA) }
+    var showPageNumberSheet by remember { mutableStateOf(false) }
 
     var pendingInsertPos by remember { mutableStateOf(InsertPosition.END) }
     var pendingRetakeReset by remember { mutableStateOf(false) }
@@ -198,7 +231,11 @@ fun DocumentWorkspaceScreen(
     }
 
     BackHandler(enabled = activeOverlay == ActiveEditorOverlay.NONE) {
-        onBack()
+        if (showInsertPopup) {
+            showInsertPopup = false
+        } else {
+            onBack()
+        }
     }
 
     val currentPage = pages.getOrNull(pagerState.currentPage)
@@ -492,28 +529,51 @@ fun DocumentWorkspaceScreen(
                         }
                     }
 
-                    if (enabledTools.contains(EditorTool.ADD_PAGE)) {
-                        Surface(
-                            onClick = { showInsertSheet = true },
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.testTag("quick_insert_pill"),
+                    // Small corner action swapped to top: Page Number overlay settings
+                    Surface(
+                        onClick = {
+                            showInsertPopup = false
+                            showPageNumberSheet = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (pageNumberConfig.enabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.testTag("editor_page_number_btn"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Icon(
+                                Icons.Outlined.FormatListNumbered,
+                                contentDescription = "Add Page Number",
+                                tint = if (pageNumberConfig.enabled) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (pageNumberConfig.enabled) "# On" else "Page #",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (pageNumberConfig.enabled) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            if (pageNumberConfig.enabled) {
+                                Spacer(Modifier.width(3.dp))
                                 Icon(
-                                    Icons.Outlined.Add,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Insert",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    Icons.Rounded.Check,
+                                    contentDescription = "Enabled",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                         }
@@ -521,36 +581,306 @@ fun DocumentWorkspaceScreen(
                 }
             }
 
-            // Main Page Stage
+            // Main Page Stage with Corner '+' Menu (Add Page Number)
             if (pages.isNotEmpty()) {
-                HorizontalPager(
-                    state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 24.dp),
-                    pageSpacing = 16.dp,
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(bottom = 12.dp),
-                ) { pageIdx ->
-                    val page = pages[pageIdx]
-                    Box(
+                ) {
+                    HorizontalPager(
+                        state = pagerState,
+                        key = { idx -> pages.getOrNull(idx)?.id ?: idx.toLong() },
+                        contentPadding = PaddingValues(horizontal = 24.dp),
+                        pageSpacing = 16.dp,
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
+                    ) { pageIdx ->
+                        val page = pages.getOrNull(pageIdx) ?: return@HorizontalPager
+                        val pageNumText = pageNumberConfig.textForPage(pageIdx, pages.size)
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .shadow(6.dp, RoundedCornerShape(10.dp)),
+                            ) {
+                                RenderedPageView(
+                                    page = page,
+                                    includeTextOverlays = true,
+                                    maxDimension = 1400,
+                                    pageNumberText = pageNumText,
+                                    pageNumberConfig = pageNumberConfig,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+
+                    // Soft click-outside scrim when the 4-option insert popup is open
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showInsertPopup,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .shadow(6.dp, RoundedCornerShape(10.dp)),
+                                .background(Color.Black.copy(alpha = 0.24f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { showInsertPopup = false },
+                                ),
+                        )
+                    }
+
+                    // Prominent Insert Page FAB + smooth-animated 4-option popup
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 18.dp, bottom = 12.dp),
+                    ) {
+                        AnimatedVisibility(
+                            visible = showInsertPopup,
+                            enter = fadeIn(tween(180)) +
+                                scaleIn(
+                                    initialScale = 0.80f,
+                                    transformOrigin = TransformOrigin(1f, 1f),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.70f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                ) +
+                                slideInVertically(
+                                    initialOffsetY = { it / 5 },
+                                    animationSpec = spring(
+                                        dampingRatio = 0.76f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                ),
+                            exit = fadeOut(tween(130)) +
+                                scaleOut(
+                                    targetScale = 0.86f,
+                                    transformOrigin = TransformOrigin(1f, 1f),
+                                    animationSpec = tween(130),
+                                ) +
+                                slideOutVertically(
+                                    targetOffsetY = { it / 6 },
+                                    animationSpec = tween(130),
+                                ),
                         ) {
-                            RenderedPageView(
-                                page = page,
-                                includeTextOverlays = true,
-                                maxDimension = 1400,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 6.dp,
+                                shadowElevation = 12.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .padding(bottom = 12.dp)
+                                    .widthIn(min = 256.dp, max = 290.dp)
+                                    .testTag("editor_insert_popup"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = "Insert Page",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+
+                                    // Compact source switcher pill (Camera / AI / Gallery)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(3.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            listOf(
+                                                Triple(InsertScanEngine.STUDIO_CAMERA, "Camera", Icons.Outlined.CameraAlt),
+                                                Triple(InsertScanEngine.AI_SMART, "AI", Icons.Outlined.AutoAwesome),
+                                                Triple(InsertScanEngine.GALLERY, "Gallery", Icons.Outlined.AddPhotoAlternate),
+                                            ).forEach { (eng, label, icon) ->
+                                                val selected = popupSourceEngine == eng
+                                                Surface(
+                                                    onClick = { popupSourceEngine = eng },
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                                    shadowElevation = if (selected) 1.dp else 0.dp,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("insert_popup_src_${eng.name.lowercase()}"),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center,
+                                                    ) {
+                                                        Icon(
+                                                            icon,
+                                                            contentDescription = null,
+                                                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            text = label,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                            ),
+                                                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(8.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    Spacer(Modifier.height(6.dp))
+
+                                    val currentNum = pagerState.currentPage + 1
+                                    val popupOptions = listOf(
+                                        Triple(
+                                            InsertPosition.START,
+                                            "At Start (Page 1)" to "Place at the beginning",
+                                            Icons.Rounded.VerticalAlignTop,
+                                        ),
+                                        Triple(
+                                            InsertPosition.BEFORE_CURRENT,
+                                            "Before Page $currentNum" to "Insert ahead of current page",
+                                            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                        ),
+                                        Triple(
+                                            InsertPosition.AFTER_CURRENT,
+                                            "After Page $currentNum" to "Insert right after current page",
+                                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        ),
+                                        Triple(
+                                            InsertPosition.END,
+                                            "At End (Page ${pages.size + 1})" to "Append to end of document",
+                                            Icons.Rounded.VerticalAlignBottom,
+                                        ),
+                                    )
+
+                                    popupOptions.forEach { (pos, copy, icon) ->
+                                        Surface(
+                                            onClick = {
+                                                showInsertPopup = false
+                                                pendingInsertPos = pos
+                                                when (popupSourceEngine) {
+                                                    InsertScanEngine.AI_SMART -> onLaunchAiInsert(pos, pagerState.currentPage)
+                                                    InsertScanEngine.STUDIO_CAMERA -> onLaunchCamera(
+                                                        CameraMode.InsertPages(
+                                                            docId = documentWithPages.document.id,
+                                                            position = pos,
+                                                            currentPageIndex = pagerState.currentPage,
+                                                        )
+                                                    )
+                                                    InsertScanEngine.GALLERY -> insertGalleryLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color.Transparent,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("insert_popup_opt_${pos.name.lowercase()}"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    modifier = Modifier.size(36.dp),
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            icon,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = copy.first,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                    Text(
+                                                        text = copy.second,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val fabRotation by animateFloatAsState(
+                            targetValue = if (showInsertPopup) 45f else 0f,
+                            animationSpec = spring(
+                                dampingRatio = 0.62f,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "insert_fab_rotation",
+                        )
+
+                        Surface(
+                            onClick = { showInsertPopup = !showInsertPopup },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (showInsertPopup) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .size(60.dp)
+                                .testTag("editor_insert_fab"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = if (showInsertPopup) "Close insert menu" else "Insert page",
+                                    tint = if (showInsertPopup) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    },
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .graphicsLayer { rotationZ = fabRotation },
+                                )
+                            }
                         }
                     }
                 }
@@ -571,6 +901,23 @@ fun DocumentWorkspaceScreen(
         }
     }
 
+    if (showPageNumberSheet) {
+        PageNumberSheet(
+            initialConfig = pageNumberConfig,
+            totalPages = pages.size,
+            onSave = { updated ->
+                onUpdatePageNumberConfig(updated)
+                showPageNumberSheet = false
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (updated.enabled) "Page numbers applied to all pages" else "Page numbers removed"
+                    )
+                }
+            },
+            onDismiss = { showPageNumberSheet = false },
+        )
+    }
+
     if (showInsertSheet) {
         InsertPageSheet(
             currentPageNumber = pagerState.currentPage + 1,
@@ -579,7 +926,6 @@ fun DocumentWorkspaceScreen(
                 showInsertSheet = false
                 pendingInsertPos = pos
                 when (engine) {
-                    InsertScanEngine.ML_KIT -> onLaunchMlKitInsert(pos, pagerState.currentPage)
                     InsertScanEngine.AI_SMART -> onLaunchAiInsert(pos, pagerState.currentPage)
                     InsertScanEngine.STUDIO_CAMERA -> onLaunchCamera(
                         CameraMode.InsertPages(
@@ -604,7 +950,6 @@ fun DocumentWorkspaceScreen(
                 showRetakeSheet = false
                 pendingRetakeReset = resetEdits
                 when (engine) {
-                    RetakeScanEngine.ML_KIT -> onLaunchMlKitRetake(currentPage.id, resetEdits)
                     RetakeScanEngine.STUDIO_CAMERA -> onLaunchCamera(
                         CameraMode.RetakePage(
                             docId = documentWithPages.document.id,
@@ -749,6 +1094,8 @@ private fun RenderedPageView(
     page: PageEntity,
     includeTextOverlays: Boolean,
     maxDimension: Int,
+    pageNumberText: String? = null,
+    pageNumberConfig: PageNumberConfig? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -762,6 +1109,8 @@ private fun RenderedPageView(
         page.textOverlaysJson,
         page.updatedAt,
         includeTextOverlays,
+        pageNumberText,
+        pageNumberConfig,
     ) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(
@@ -774,12 +1123,16 @@ private fun RenderedPageView(
         page.textOverlaysJson,
         page.updatedAt,
         includeTextOverlays,
+        pageNumberText,
+        pageNumberConfig,
     ) {
         bitmap = ImagePipeline.renderPageBitmap(
             context = context,
             page = if (includeTextOverlays) page else page.copy(textOverlaysJson = ""),
             maxDimension = maxDimension,
             includeOverlays = true,
+            pageNumberText = pageNumberText,
+            pageNumberConfig = pageNumberConfig,
         )
     }
 

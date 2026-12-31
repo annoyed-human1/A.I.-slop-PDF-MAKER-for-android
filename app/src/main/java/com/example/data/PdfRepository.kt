@@ -186,6 +186,10 @@ class PdfRepository(
         }
     }
 
+    suspend fun updatePageNumberConfig(docId: Long, config: PageNumberConfig) = withContext(Dispatchers.IO) {
+        dao.updatePageNumberConfig(docId, OverlaySerializer.encodePageNumberConfig(config))
+    }
+
     suspend fun deletePageTemporarily(page: PageEntity) = withContext(Dispatchers.IO) {
         dao.deletePageById(page.id)
         val remaining = dao.getPagesForDocument(page.documentId)

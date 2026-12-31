@@ -26,6 +26,9 @@ import com.example.data.MarkupTool
 import com.example.data.NormalizedPoint
 import com.example.data.OverlaySerializer
 import com.example.data.PageEntity
+import com.example.data.PageNumberConfig
+import com.example.data.PageNumberPosition
+import com.example.data.PageNumberStyle
 import com.example.data.TextAlignMode
 import com.example.data.TextBgStyle
 import com.example.data.TextFontStyle
@@ -179,6 +182,49 @@ object ImagePipeline {
         val dstW = max(topWidth, bottomWidth).roundToInt().coerceIn(64, source.width.coerceAtLeast(64))
         val dstH = max(leftHeight, rightHeight).roundToInt().coerceIn(64, source.height.coerceAtLeast(64))
 
+        // Prefer real OpenCV cubic perspective warp when native engine is active
+        if (DocumentCornerDetector.ensureInitialized()) {
+            val warped = runCatching {
+                val srcMat = org.opencv.core.Mat()
+                val dstMat = org.opencv.core.Mat()
+                val srcCorners = org.opencv.core.MatOfPoint2f(
+                    org.opencv.core.Point(tl[0].toDouble(), tl[1].toDouble()),
+                    org.opencv.core.Point(tr[0].toDouble(), tr[1].toDouble()),
+                    org.opencv.core.Point(br[0].toDouble(), br[1].toDouble()),
+                    org.opencv.core.Point(bl[0].toDouble(), bl[1].toDouble()),
+                )
+                val dstCorners = org.opencv.core.MatOfPoint2f(
+                    org.opencv.core.Point(0.0, 0.0),
+                    org.opencv.core.Point((dstW - 1).toDouble(), 0.0),
+                    org.opencv.core.Point((dstW - 1).toDouble(), (dstH - 1).toDouble()),
+                    org.opencv.core.Point(0.0, (dstH - 1).toDouble()),
+                )
+                val transform = org.opencv.imgproc.Imgproc.getPerspectiveTransform(srcCorners, dstCorners)
+                try {
+                    org.opencv.android.Utils.bitmapToMat(source, srcMat)
+                    org.opencv.imgproc.Imgproc.warpPerspective(
+                        srcMat,
+                        dstMat,
+                        transform,
+                        org.opencv.core.Size(dstW.toDouble(), dstH.toDouble()),
+                        org.opencv.imgproc.Imgproc.INTER_CUBIC,
+                        org.opencv.core.Core.BORDER_CONSTANT,
+                        org.opencv.core.Scalar(255.0, 255.0, 255.0, 255.0),
+                    )
+                    Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).also { out ->
+                        org.opencv.android.Utils.matToBitmap(dstMat, out)
+                    }
+                } finally {
+                    transform.release()
+                    dstCorners.release()
+                    srcCorners.release()
+                    dstMat.release()
+                    srcMat.release()
+                }
+            }.getOrNull()
+            if (warped != null) return warped
+        }
+
         val srcPts = floatArrayOf(tl[0], tl[1], tr[0], tr[1], br[0], br[1], bl[0], bl[1])
         val dstPts = floatArrayOf(0f, 0f, dstW.toFloat(), 0f, dstW.toFloat(), dstH.toFloat(), 0f, dstH.toFloat())
 
@@ -218,6 +264,8 @@ object ImagePipeline {
         maxDimension: Int = 1400,
         includeOverlays: Boolean = true,
         overrideFilter: FilterPreset? = null,
+        pageNumberText: String? = null,
+        pageNumberConfig: PageNumberConfig? = null,
     ): Bitmap? = withContext(Dispatchers.IO) {
         val raw = decodeOrientedBitmap(page.originalImagePath, maxDimension) ?: return@withContext null
         val quad = OverlaySerializer.decodeCropQuad(page.cropQuadJson)
@@ -244,6 +292,16 @@ object ImagePipeline {
         val textOverlays = OverlaySerializer.decodeTextOverlays(page.textOverlaysJson)
         textOverlays.forEach { item ->
             drawTextOverlayOnCanvas(context, canvas, item, mutable.width.toFloat(), mutable.height.toFloat())
+        }
+        if (!pageNumberText.isNullOrBlank() && pageNumberConfig != null && pageNumberConfig.enabled) {
+            drawPageNumberOnCanvas(
+                context = context,
+                canvas = canvas,
+                label = pageNumberText,
+                config = pageNumberConfig,
+                width = mutable.width.toFloat(),
+                height = mutable.height.toFloat(),
+            )
         }
         mutable
     }
@@ -426,5 +484,93 @@ object ImagePipeline {
                 }
             }
         }
+    }
+
+    fun drawPageNumberOnCanvas(
+        context: Context,
+        canvas: Canvas,
+        label: String,
+        config: PageNumberConfig,
+        width: Float,
+        height: Float,
+    ) {
+        if (label.isBlank()) return
+        val baseDim = min(width, height)
+        val textSizePx = (baseDim * 0.032f * config.sizeScale.coerceIn(0.65f, 1.8f)).coerceAtLeast(14f)
+        val marginX = baseDim * 0.042f
+        val marginY = baseDim * 0.042f
+        val padH = textSizePx * 0.62f
+        val padV = textSizePx * 0.34f
+
+        val isLightTint = run {
+            val c = config.colorArgb.toInt()
+            val lum = (android.graphics.Color.red(c) * 299 +
+                android.graphics.Color.green(c) * 587 +
+                android.graphics.Color.blue(c) * 114) / 1000
+            lum > 180
+        }
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(
+                ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) ?: Typeface.SANS_SERIF,
+                Typeface.BOLD,
+            )
+            color = when (config.style) {
+                PageNumberStyle.PILL -> if (isLightTint) android.graphics.Color.rgb(24, 27, 32) else android.graphics.Color.WHITE
+                PageNumberStyle.OUTLINE, PageNumberStyle.MINIMAL -> config.colorArgb.toInt()
+            }
+            textAlign = Paint.Align.CENTER
+        }
+
+        val textWidth = textPaint.measureText(label)
+        val fm = textPaint.fontMetrics
+        val textHeight = fm.descent - fm.ascent
+        val boxW = textWidth + padH * 2f
+        val boxH = textHeight + padV * 2f
+
+        val cx = when (config.position) {
+            PageNumberPosition.TOP_LEFT, PageNumberPosition.BOTTOM_LEFT -> marginX + boxW / 2f
+            PageNumberPosition.TOP_CENTER, PageNumberPosition.BOTTOM_CENTER -> width / 2f
+            PageNumberPosition.TOP_RIGHT, PageNumberPosition.BOTTOM_RIGHT -> width - marginX - boxW / 2f
+        }
+        val cy = when (config.position) {
+            PageNumberPosition.TOP_LEFT, PageNumberPosition.TOP_CENTER, PageNumberPosition.TOP_RIGHT -> marginY + boxH / 2f
+            PageNumberPosition.BOTTOM_LEFT, PageNumberPosition.BOTTOM_CENTER, PageNumberPosition.BOTTOM_RIGHT -> height - marginY - boxH / 2f
+        }
+
+        val rect = RectF(cx - boxW / 2f, cy - boxH / 2f, cx + boxW / 2f, cy + boxH / 2f)
+        val radius = boxH / 2f
+
+        when (config.style) {
+            PageNumberStyle.PILL -> {
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = config.colorArgb.toInt()
+                    alpha = 228
+                    style = Paint.Style.FILL
+                }
+                canvas.drawRoundRect(rect, radius, radius, bgPaint)
+            }
+            PageNumberStyle.OUTLINE -> {
+                val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isLightTint) android.graphics.Color.argb(140, 20, 22, 26) else android.graphics.Color.argb(215, 255, 255, 255)
+                    style = Paint.Style.FILL
+                }
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = config.colorArgb.toInt()
+                    style = Paint.Style.STROKE
+                    strokeWidth = (textSizePx * 0.11f).coerceAtLeast(2f)
+                }
+                canvas.drawRoundRect(rect, radius, radius, fillPaint)
+                canvas.drawRoundRect(rect, radius, radius, strokePaint)
+            }
+            PageNumberStyle.MINIMAL -> {
+                // Subtle shadow ensures legibility even over busy backgrounds
+                textPaint.setShadowLayer(textSizePx * 0.22f, 0f, textSizePx * 0.06f, if (isLightTint) android.graphics.Color.argb(160, 0, 0, 0) else android.graphics.Color.argb(160, 255, 255, 255))
+            }
+        }
+
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, cx, baseline, textPaint)
     }
 }

@@ -37,6 +37,13 @@ interface FolioDao {
     @Query("UPDATE documents SET title = :title, updatedAt = :updatedAt WHERE id = :docId")
     suspend fun renameDocument(docId: Long, title: String, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE documents SET pageNumberJson = :pageNumberJson, updatedAt = :updatedAt WHERE id = :docId")
+    suspend fun updatePageNumberConfig(
+        docId: Long,
+        pageNumberJson: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
+
     @Query("UPDATE documents SET updatedAt = :updatedAt WHERE id = :docId")
     suspend fun touchDocument(docId: Long, updatedAt: Long = System.currentTimeMillis())
 

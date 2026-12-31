@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,14 +40,16 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,6 +94,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.DocumentWithPages
+import com.example.data.HomeLayoutConfig
+import com.example.data.HomeLayoutMode
 import com.example.engine.ImagePipeline
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -101,9 +107,10 @@ fun LibraryScreen(
     documents: List<DocumentWithPages>,
     totalDocumentCount: Int,
     searchQuery: String,
+    homeLayout: HomeLayoutConfig,
     onSearchChange: (String) -> Unit,
+    onQuickToggleLayoutMode: () -> Unit,
     onOpenDocument: (Long) -> Unit,
-    onLaunchMlKit: () -> Unit,
     onLaunchAiScanGallery: () -> Unit,
     onOpenCameraForNew: () -> Unit,
     onCreateFromGallery: (List<android.net.Uri>) -> Unit,
@@ -200,15 +207,34 @@ fun LibraryScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = onOpenToolbarCustomize,
-                            modifier = Modifier.testTag("home_toolbar_customize_btn"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = stringResource(R.string.cd_toolbar_settings),
-                                tint = MaterialTheme.colorScheme.onBackground,
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (totalDocumentCount > 0) {
+                                IconButton(
+                                    onClick = onQuickToggleLayoutMode,
+                                    modifier = Modifier.testTag("home_quick_layout_toggle_btn"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (homeLayout.mode == HomeLayoutMode.BLOCKS) {
+                                            Icons.Rounded.ViewAgenda
+                                        } else {
+                                            Icons.Rounded.GridView
+                                        },
+                                        contentDescription = "Switch list or blocks view",
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onOpenToolbarCustomize,
+                                modifier = Modifier.testTag("home_toolbar_customize_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = stringResource(R.string.cd_toolbar_settings),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
                         }
                     }
 
@@ -262,7 +288,6 @@ fun LibraryScreen(
 
             if (totalDocumentCount == 0) {
                 EmptyStudioState(
-                    onLaunchMlKit = onLaunchMlKit,
                     onLaunchAiScan = onLaunchAiScanGallery,
                     onScanCamera = onOpenCameraForNew,
                     onPickGallery = {
@@ -302,9 +327,34 @@ fun LibraryScreen(
                         )
                     }
                 }
+            } else if (homeLayout.mode == HomeLayoutMode.LIST) {
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 6.dp,
+                        bottom = 112.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_documents_list"),
+                ) {
+                    listItems(documents, key = { it.document.id }) { docWithPages ->
+                        DocumentListRow(
+                            item = docWithPages,
+                            thumbSizeDp = homeLayout.size.listThumbDp,
+                            showDate = homeLayout.showDate,
+                            showPageCount = homeLayout.showPageCount,
+                            onClick = { onOpenDocument(docWithPages.document.id) },
+                            onRename = { renameTarget = docWithPages },
+                            onDelete = { deleteTarget = docWithPages },
+                        )
+                    }
+                }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    columns = GridCells.Adaptive(minSize = homeLayout.size.gridMinDp.dp),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
@@ -313,11 +363,15 @@ fun LibraryScreen(
                     ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_documents_grid"),
                 ) {
                     items(documents, key = { it.document.id }) { docWithPages ->
                         DocumentCard(
                             item = docWithPages,
+                            showDate = homeLayout.showDate,
+                            showPageCount = homeLayout.showPageCount,
                             onClick = { onOpenDocument(docWithPages.document.id) },
                             onRename = { renameTarget = docWithPages },
                             onDelete = { deleteTarget = docWithPages },
@@ -344,33 +398,33 @@ fun LibraryScreen(
                     .padding(bottom = 24.dp),
             ) {
                 Text(
-                    text = "Choose Scanning Engine",
+                    text = "Scan Inside FolioPDF",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Pick the best engine for your pages—multi-page neural scan, AI multi-doc vision, or manual camera.",
+                    text = "Everything stays right inside this app—auto 4-corner capture, AI multi-doc vision, or gallery import.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(16.dp))
                 SourceOptionTile(
                     icon = Icons.Rounded.CameraAlt,
-                    title = "ML Kit Pro Scanner",
-                    subtitle = "Google neural multi-page scan · auto crop & shadow cleanup",
+                    title = "Smart Auto Camera",
+                    subtitle = "Built-in live 4-corner detection with hands-free auto-snap & Manual toggle",
                     isPrimary = true,
                     onClick = {
                         showNewSourceSheet = false
-                        onLaunchMlKit()
+                        onOpenCameraForNew()
                     },
-                    testTag = "source_mlkit_option",
+                    testTag = "source_camera_option",
                 )
                 Spacer(Modifier.height(10.dp))
                 SourceOptionTile(
                     icon = Icons.Outlined.AutoAwesome,
                     title = "AI Smart Scan (Multi-Doc)",
-                    subtitle = "Gemini Vision finds multiple docs, corners, rotation & filter",
+                    subtitle = "Gemini Vision detects multiple documents, corners, rotation & best filter",
                     isPrimary = false,
                     onClick = {
                         showNewSourceSheet = false
@@ -380,21 +434,9 @@ fun LibraryScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 SourceOptionTile(
-                    icon = Icons.Outlined.CameraAlt,
-                    title = "Studio Camera (Manual / Edge)",
-                    subtitle = "Direct offline viewfinder with Auto/Manual toggle & AI button",
-                    isPrimary = false,
-                    onClick = {
-                        showNewSourceSheet = false
-                        onOpenCameraForNew()
-                    },
-                    testTag = "source_camera_option",
-                )
-                Spacer(Modifier.height(10.dp))
-                SourceOptionTile(
                     icon = Icons.Rounded.PhotoLibrary,
                     title = stringResource(R.string.action_pick_gallery),
-                    subtitle = "Import multiple photos directly without scanning",
+                    subtitle = "Import multiple photos directly into a new PDF",
                     isPrimary = false,
                     onClick = {
                         showNewSourceSheet = false
@@ -470,7 +512,6 @@ fun LibraryScreen(
 
 @Composable
 private fun EmptyStudioState(
-    onLaunchMlKit: () -> Unit,
     onLaunchAiScan: () -> Unit,
     onScanCamera: () -> Unit,
     onPickGallery: () -> Unit,
@@ -519,7 +560,7 @@ private fun EmptyStudioState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Scan with Google ML Kit Pro, AI Multi-Doc Vision, Studio Camera, or Gallery.",
+            text = "Scan right inside FolioPDF with live 4-corner auto-capture, AI multi-doc vision, or pick from gallery.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -529,17 +570,17 @@ private fun EmptyStudioState(
         Spacer(Modifier.height(20.dp))
 
         Button(
-            onClick = onLaunchMlKit,
+            onClick = onScanCamera,
             shape = RoundedCornerShape(16.dp),
             contentPadding = PaddingValues(vertical = 14.dp, horizontal = 24.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("empty_mlkit_scan_btn"),
+                .testTag("empty_scan_camera_btn"),
         ) {
             Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "ML Kit Pro Scanner",
+                text = "Smart Auto Camera",
                 style = MaterialTheme.typography.labelLarge,
             )
         }
@@ -559,36 +600,29 @@ private fun EmptyStudioState(
                     .weight(1f)
                     .testTag("empty_ai_scan_btn"),
             ) {
+                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = "AI Smart Scan",
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
             OutlinedButton(
-                onClick = onScanCamera,
+                onClick = onPickGallery,
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(vertical = 13.dp, horizontal = 10.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("empty_scan_camera_btn"),
+                    .testTag("empty_pick_gallery_btn"),
             ) {
+                Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Studio Camera",
+                    text = "Gallery",
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        TextButton(
-            onClick = onPickGallery,
-            modifier = Modifier.testTag("empty_pick_gallery_btn"),
-        ) {
-            Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.action_pick_gallery))
         }
     }
 }
@@ -596,6 +630,8 @@ private fun EmptyStudioState(
 @Composable
 private fun DocumentCard(
     item: DocumentWithPages,
+    showDate: Boolean,
+    showPageCount: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -675,19 +711,21 @@ private fun DocumentCard(
                 }
 
                 // Page count badge
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp),
-                ) {
-                    Text(
-                        text = "$pageCount ${if (pageCount == 1) "pg" else "pgs"}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                if (showPageCount) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.82f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "$pageCount ${if (pageCount == 1) "pg" else "pgs"}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -705,11 +743,13 @@ private fun DocumentCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = formattedDate,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (showDate) {
+                        Text(
+                            text = formattedDate,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 Box {
@@ -752,6 +792,165 @@ private fun DocumentCard(
                             },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentListRow(
+    item: DocumentWithPages,
+    thumbSizeDp: Int,
+    showDate: Boolean,
+    showPageCount: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val context = LocalContext.current
+    val firstPage = item.sortedPages.firstOrNull()
+    val pageCount = item.pages.size
+    var menuOpen by remember { mutableStateOf(false) }
+
+    var coverBitmap by remember(
+        firstPage?.id,
+        firstPage?.originalImagePath,
+        firstPage?.filterPreset,
+        firstPage?.rotationDegrees,
+        firstPage?.cropQuadJson,
+        firstPage?.updatedAt,
+    ) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(
+        firstPage?.id,
+        firstPage?.originalImagePath,
+        firstPage?.filterPreset,
+        firstPage?.rotationDegrees,
+        firstPage?.cropQuadJson,
+        firstPage?.updatedAt,
+    ) {
+        coverBitmap = if (firstPage != null) {
+            ImagePipeline.renderPageBitmap(
+                context = context,
+                page = firstPage,
+                maxDimension = 280,
+                includeOverlays = true,
+            )
+        } else {
+            null
+        }
+    }
+
+    val formattedDate = remember(item.document.updatedAt) {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(item.document.updatedAt))
+    }
+
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("doc_row_${item.document.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width((thumbSizeDp * 0.78f).dp)
+                    .height(thumbSizeDp.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = coverBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.document.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        Icons.Outlined.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.document.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitleParts = buildList {
+                    if (showPageCount) add("$pageCount ${if (pageCount == 1) "page" else "pages"}")
+                    if (showDate) add(formattedDate)
+                }
+                if (subtitleParts.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitleParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        contentDescription = stringResource(R.string.cd_more_options),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_rename)) },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) },
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.action_delete),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
                 }
             }
         }

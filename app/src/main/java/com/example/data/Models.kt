@@ -94,6 +94,98 @@ enum class ExportQuality(val label: String, val maxDim: Int, val jpegQuality: In
     HIGH("High", 2400, 92),
 }
 
+enum class CameraScanMode(val label: String) {
+    AUTO_CAPTURE("Auto Scan"),
+    EDGE_GUIDE("Edge Detect"),
+    MANUAL("Manual"),
+}
+
+enum class HomeLayoutMode(val label: String) {
+    BLOCKS("Blocks"),
+    LIST("List"),
+}
+
+enum class HomeCardSize(val label: String, val gridMinDp: Int, val listThumbDp: Int) {
+    COMPACT("Small", 112, 52),
+    MEDIUM("Medium", 156, 68),
+    LARGE("Large", 240, 92),
+}
+
+@Immutable
+data class HomeLayoutConfig(
+    val mode: HomeLayoutMode = HomeLayoutMode.BLOCKS,
+    val size: HomeCardSize = HomeCardSize.MEDIUM,
+    val showDate: Boolean = true,
+    val showPageCount: Boolean = true,
+)
+
+enum class PageNumberPosition(val label: String) {
+    TOP_LEFT("Top Left"),
+    TOP_CENTER("Top Center"),
+    TOP_RIGHT("Top Right"),
+    BOTTOM_LEFT("Bottom Left"),
+    BOTTOM_CENTER("Bottom Center"),
+    BOTTOM_RIGHT("Bottom Right");
+
+    companion object {
+        fun fromName(name: String): PageNumberPosition =
+            entries.firstOrNull { it.name == name } ?: BOTTOM_RIGHT
+    }
+}
+
+enum class PageNumberFormat(val label: String) {
+    NUMBER_ONLY("1"),
+    X_OF_Y("1 / N"),
+    PAGE_X("Page 1"),
+    PAGE_X_OF_Y("Page 1 of N");
+
+    fun format(pageNum: Int, totalCount: Int): String = when (this) {
+        NUMBER_ONLY -> "$pageNum"
+        X_OF_Y -> "$pageNum / $totalCount"
+        PAGE_X -> "Page $pageNum"
+        PAGE_X_OF_Y -> "Page $pageNum of $totalCount"
+    }
+
+    companion object {
+        fun fromName(name: String): PageNumberFormat =
+            entries.firstOrNull { it.name == name } ?: BOTTOM_DEFAULT
+        private val BOTTOM_DEFAULT = NUMBER_ONLY
+    }
+}
+
+enum class PageNumberStyle(val label: String) {
+    PILL("Pill"),
+    OUTLINE("Outline"),
+    MINIMAL("Text");
+
+    companion object {
+        fun fromName(name: String): PageNumberStyle =
+            entries.firstOrNull { it.name == name } ?: PILL
+    }
+}
+
+@Immutable
+data class PageNumberConfig(
+    val enabled: Boolean = false,
+    val position: PageNumberPosition = PageNumberPosition.BOTTOM_RIGHT,
+    val format: PageNumberFormat = PageNumberFormat.NUMBER_ONLY,
+    val style: PageNumberStyle = PageNumberStyle.PILL,
+    val startNumber: Int = 1,
+    val skipCoverPage: Boolean = false,
+    val sizeScale: Float = 1.0f,
+    val colorArgb: Long = 0xFF1F2329,
+) {
+    fun textForPage(zeroBasedIndex: Int, totalPages: Int): String? {
+        if (!enabled || totalPages <= 0) return null
+        if (skipCoverPage && zeroBasedIndex == 0) return null
+        val displayIndex = if (skipCoverPage) zeroBasedIndex - 1 else zeroBasedIndex
+        val effectiveTotal = if (skipCoverPage) (totalPages - 1).coerceAtLeast(1) else totalPages
+        val num = startNumber.coerceAtLeast(1) + displayIndex
+        val maxNum = startNumber.coerceAtLeast(1) + effectiveTotal - 1
+        return format.format(num, maxNum)
+    }
+}
+
 @Immutable
 data class NormalizedPoint(val x: Float, val y: Float)
 
@@ -142,6 +234,36 @@ data class MarkupItem(
 )
 
 object OverlaySerializer {
+
+    fun encodePageNumberConfig(config: PageNumberConfig): String {
+        val obj = JSONObject()
+        obj.put("enabled", config.enabled)
+        obj.put("position", config.position.name)
+        obj.put("format", config.format.name)
+        obj.put("style", config.style.name)
+        obj.put("start", config.startNumber)
+        obj.put("skipCover", config.skipCoverPage)
+        obj.put("scale", config.sizeScale.toDouble())
+        obj.put("color", config.colorArgb)
+        return obj.toString()
+    }
+
+    fun decodePageNumberConfig(json: String?): PageNumberConfig {
+        if (json.isNullOrBlank()) return PageNumberConfig()
+        return runCatching {
+            val obj = JSONObject(json)
+            PageNumberConfig(
+                enabled = obj.optBoolean("enabled", false),
+                position = PageNumberPosition.fromName(obj.optString("position", PageNumberPosition.BOTTOM_RIGHT.name)),
+                format = PageNumberFormat.fromName(obj.optString("format", PageNumberFormat.NUMBER_ONLY.name)),
+                style = PageNumberStyle.fromName(obj.optString("style", PageNumberStyle.PILL.name)),
+                startNumber = obj.optInt("start", 1).coerceAtLeast(1),
+                skipCoverPage = obj.optBoolean("skipCover", false),
+                sizeScale = obj.optDouble("scale", 1.0).toFloat().coerceIn(0.65f, 1.8f),
+                colorArgb = obj.optLong("color", 0xFF1F2329),
+            )
+        }.getOrDefault(PageNumberConfig())
+    }
 
     fun encodeCropQuad(quad: CropQuad): String {
         val obj = JSONObject()

@@ -11,10 +11,13 @@ import com.example.data.EditorTool
 import com.example.data.ExportQuality
 import com.example.data.FilterPreset
 import com.example.data.FolioDatabase
+import com.example.data.HomeLayoutConfig
+import com.example.data.HomeLayoutMode
 import com.example.data.InsertPosition
 import com.example.data.MarkupItem
 import com.example.data.OverlaySerializer
 import com.example.data.PageEntity
+import com.example.data.PageNumberConfig
 import com.example.data.PageSizeOption
 import com.example.data.PdfRepository
 import com.example.data.TextOverlayItem
@@ -84,21 +87,6 @@ sealed interface AiScanTarget {
     ) : AiScanTarget
 }
 
-sealed interface MlKitTarget {
-    data object CreateNewDocument : MlKitTarget
-    data class InsertPages(
-        val docId: Long,
-        val position: InsertPosition,
-        val currentPageIndex: Int,
-    ) : MlKitTarget
-    data class RetakePage(
-        val docId: Long,
-        val pageId: Long,
-        val pageIndex: Int,
-        val resetEdits: Boolean,
-    ) : MlKitTarget
-}
-
 class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = FolioDatabase.getInstance(application)
@@ -126,6 +114,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             EditorTool.entries.toSet(),
         )
 
+    val homeLayoutConfig: StateFlow<HomeLayoutConfig> = toolbarPrefs.homeLayoutConfig
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            HomeLayoutConfig(),
+        )
+
     private val _activeDocId = MutableStateFlow<Long?>(null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -145,17 +140,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val aiScanState: StateFlow<AiScanUiState> = _aiScanState.asStateFlow()
 
     private var pendingDeletedPage: PageEntity? = null
-    private var pendingMlKitTarget: MlKitTarget? = null
-
-    fun setPendingMlKitTarget(target: MlKitTarget?) {
-        pendingMlKitTarget = target
-    }
-
-    fun consumePendingMlKitTarget(): MlKitTarget? {
-        val target = pendingMlKitTarget
-        pendingMlKitTarget = null
-        return target
-    }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
@@ -178,6 +162,38 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun resetToolbarDefaults() {
         viewModelScope.launch {
             toolbarPrefs.resetAllToEnabled()
+        }
+    }
+
+    fun updateHomeLayout(config: HomeLayoutConfig) {
+        viewModelScope.launch {
+            toolbarPrefs.updateHomeLayout { config }
+        }
+    }
+
+    fun quickToggleHomeLayoutMode() {
+        viewModelScope.launch {
+            toolbarPrefs.updateHomeLayout { current ->
+                current.copy(
+                    mode = if (current.mode == HomeLayoutMode.BLOCKS) {
+                        HomeLayoutMode.LIST
+                    } else {
+                        HomeLayoutMode.BLOCKS
+                    }
+                )
+            }
+        }
+    }
+
+    fun resetHomeLayout() {
+        viewModelScope.launch {
+            toolbarPrefs.resetHomeLayout()
+        }
+    }
+
+    fun updatePageNumberConfig(docId: Long, config: PageNumberConfig) {
+        viewModelScope.launch {
+            repository.updatePageNumberConfig(docId, config)
         }
     }
 
@@ -515,12 +531,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _exportState.value = ExportState.Working(0.05f)
+            val pageNumberConfig = OverlaySerializer.decodePageNumberConfig(doc.document.pageNumberJson)
             val result = PdfExportEngine.exportToFile(
                 context = getApplication(),
                 pages = pages,
                 outputFile = outFile,
                 pageSize = pageSize,
                 quality = quality,
+                pageNumberConfig = pageNumberConfig,
                 onProgress = { progress -> _exportState.value = ExportState.Working(progress) },
             )
             result.fold(

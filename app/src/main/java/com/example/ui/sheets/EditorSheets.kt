@@ -62,8 +62,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ViewAgenda
 import com.example.data.EditorTool
 import com.example.data.ExportQuality
+import com.example.data.HomeCardSize
+import com.example.data.HomeLayoutConfig
+import com.example.data.HomeLayoutMode
 import com.example.data.InsertPosition
 import com.example.data.PageSizeOption
 import com.example.ui.ExportState
@@ -85,10 +90,15 @@ fun iconForTool(tool: EditorTool): ImageVector = when (tool) {
 @Composable
 fun CustomizeToolbarSheet(
     enabledTools: Set<EditorTool>,
+    homeLayout: HomeLayoutConfig,
+    initialTab: Int = 0,
     onToggleTool: (EditorTool, Boolean) -> Unit,
     onResetDefault: () -> Unit,
+    onUpdateHomeLayout: (HomeLayoutConfig) -> Unit,
+    onResetHomeLayout: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -110,108 +120,271 @@ fun CustomizeToolbarSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = stringResource(R.string.customize_title),
+                    text = "Customize",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 TextButton(
-                    onClick = onResetDefault,
+                    onClick = {
+                        if (selectedTab == 0) onResetHomeLayout() else onResetDefault()
+                    },
                     modifier = Modifier.testTag("toolbar_reset_default_btn"),
                 ) {
                     Text(stringResource(R.string.action_reset_default))
                 }
             }
-            Text(
-                text = stringResource(R.string.customize_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(14.dp))
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Spacer(Modifier.height(10.dp))
+
+            // Two-tab switcher: Home Page | Editor Tools
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                items(EditorTool.entries) { tool ->
-                    val enabled = enabledTools.contains(tool)
-                    val isLastEnabled = enabled && enabledTools.size <= 1
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.55f else 0.25f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (enabled) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf("Home Page", "Editor Tools").forEachIndexed { idx, label ->
+                        val active = selectedTab == idx
+                        Surface(
+                            onClick = { selectedTab = idx },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                            shadowElevation = if (active) 1.dp else 0.dp,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .weight(1f)
+                                .testTag("customize_tab_$idx"),
                         ) {
-                            Icon(
-                                imageVector = iconForTool(tool),
-                                contentDescription = null,
-                                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            ) {
                                 Text(
-                                    text = tool.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = tool.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { checked -> onToggleTool(tool, checked) },
-                                enabled = !isLastEnabled,
-                                modifier = Modifier.testTag("toggle_tool_${tool.name.lowercase()}"),
-                            )
                         }
                     }
                 }
             }
 
-            if (enabledTools.size <= 1) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = stringResource(R.string.customize_min_one),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
             Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.action_done))
+
+            if (selectedTab == 0) {
+                // Home Page Layout Customization
+                Text(
+                    text = "Choose how PDFs are arranged on your home screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                Text("View Style", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    listOf(
+                        Triple(HomeLayoutMode.BLOCKS, "Blocks", Icons.Rounded.GridView),
+                        Triple(HomeLayoutMode.LIST, "List", Icons.Rounded.ViewAgenda),
+                    ).forEach { (mode, label, icon) ->
+                        val selected = homeLayout.mode == mode
+                        Surface(
+                            onClick = { onUpdateHomeLayout(homeLayout.copy(mode = mode)) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                if (selected) 1.5.dp else 1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_mode_${mode.name.lowercase()}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    icon,
+                                    contentDescription = null,
+                                    tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = if (homeLayout.mode == HomeLayoutMode.BLOCKS) "Block Size" else "Row Size",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HomeCardSize.entries.forEach { sz ->
+                        val selected = homeLayout.size == sz
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onUpdateHomeLayout(homeLayout.copy(size = sz)) },
+                            label = { Text(sz.label) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_size_${sz.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Show page count badge", style = MaterialTheme.typography.titleSmall)
+                            Switch(
+                                checked = homeLayout.showPageCount,
+                                onCheckedChange = { onUpdateHomeLayout(homeLayout.copy(showPageCount = it)) },
+                                modifier = Modifier.testTag("home_toggle_page_count"),
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Show last edited date", style = MaterialTheme.typography.titleSmall)
+                            Switch(
+                                checked = homeLayout.showDate,
+                                onCheckedChange = { onUpdateHomeLayout(homeLayout.copy(showDate = it)) },
+                                modifier = Modifier.testTag("home_toggle_date"),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_done))
+                }
+            } else {
+                Text(
+                    text = stringResource(R.string.customize_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(EditorTool.entries) { tool ->
+                        val enabled = enabledTools.contains(tool)
+                        val isLastEnabled = enabled && enabledTools.size <= 1
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.55f else 0.25f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (enabled) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = iconForTool(tool),
+                                    contentDescription = null,
+                                    tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tool.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = tool.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    onCheckedChange = { checked -> onToggleTool(tool, checked) },
+                                    enabled = !isLastEnabled,
+                                    modifier = Modifier.testTag("toggle_tool_${tool.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (enabledTools.size <= 1) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.customize_min_one),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_done))
+                }
             }
         }
     }
 }
 
 enum class InsertScanEngine {
-    ML_KIT,
     AI_SMART,
     STUDIO_CAMERA,
     GALLERY,
 }
 
 enum class RetakeScanEngine {
-    ML_KIT,
     STUDIO_CAMERA,
     GALLERY,
 }
@@ -299,22 +472,23 @@ fun InsertPageSheet(
             }
 
             Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = { onPickSource(selectedPos, InsertScanEngine.STUDIO_CAMERA) },
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("insert_from_camera_btn"),
+            ) {
+                Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Scan with Built-in Auto Camera")
+            }
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Button(
-                    onClick = { onPickSource(selectedPos, InsertScanEngine.ML_KIT) },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp, horizontal = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insert_from_mlkit_btn"),
-                ) {
-                    Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("ML Kit Pro")
-                }
                 OutlinedButton(
                     onClick = { onPickSource(selectedPos, InsertScanEngine.AI_SMART) },
                     shape = RoundedCornerShape(14.dp),
@@ -326,25 +500,7 @@ fun InsertPageSheet(
                 ) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("AI Smart")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onPickSource(selectedPos, InsertScanEngine.STUDIO_CAMERA) },
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp, horizontal = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insert_from_camera_btn"),
-                ) {
-                    Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Camera")
+                    Text("AI Multi-Doc")
                 }
                 OutlinedButton(
                     onClick = { onPickSource(selectedPos, InsertScanEngine.GALLERY) },
@@ -428,39 +584,26 @@ fun RetakePageSheet(
             }
 
             Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = { onPickSource(RetakeScanEngine.ML_KIT, resetEdits) },
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("retake_mlkit_btn"),
-            ) {
-                Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Retake with ML Kit Pro")
-            }
-            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedButton(
+                Button(
                     onClick = { onPickSource(RetakeScanEngine.STUDIO_CAMERA, resetEdits) },
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("retake_camera_btn"),
                 ) {
                     Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Camera")
+                    Text("Auto Camera")
                 }
                 OutlinedButton(
                     onClick = { onPickSource(RetakeScanEngine.GALLERY, resetEdits) },
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("retake_gallery_btn"),

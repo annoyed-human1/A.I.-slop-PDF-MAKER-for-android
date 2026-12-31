@@ -9,6 +9,7 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import com.example.data.ExportQuality
 import com.example.data.PageEntity
+import com.example.data.PageNumberConfig
 import com.example.data.PageSizeOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +31,7 @@ object PdfExportEngine {
         outputFile: File,
         pageSize: PageSizeOption,
         quality: ExportQuality,
+        pageNumberConfig: PageNumberConfig = PageNumberConfig(),
         onProgress: (Float) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -40,11 +42,14 @@ object PdfExportEngine {
             try {
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                 pages.forEachIndexed { index, page ->
+                    val pageNumText = pageNumberConfig.textForPage(index, pages.size)
                     val bitmap = ImagePipeline.renderPageBitmap(
                         context = context,
                         page = page,
                         maxDimension = quality.maxDim,
                         includeOverlays = true,
+                        pageNumberText = pageNumText,
+                        pageNumberConfig = pageNumberConfig,
                     ) ?: return@forEachIndexed
 
                     val (pageW, pageH) = when (pageSize) {
