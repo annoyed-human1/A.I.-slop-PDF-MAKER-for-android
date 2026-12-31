@@ -1,0 +1,6 @@
+{
+  "name": "FolioPDF",
+  "description": "Offline mobile PDF scanner and page editor with non-destructive filters, perspective crop, Instagram-style text, markup tools, drag-and-drop reorder, and customizable toolbar toggles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

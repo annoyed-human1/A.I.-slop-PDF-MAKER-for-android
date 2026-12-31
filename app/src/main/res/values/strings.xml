@@ -1,0 +1,91 @@
+<resources>
+    <string name="app_name">FolioPDF</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_camera_capture">Capture page</string>
+    <string name="cd_flash_toggle">Toggle flash</string>
+    <string name="cd_gallery_pick">Pick from gallery</string>
+    <string name="cd_reorder_pages">Reorder pages</string>
+    <string name="cd_export_pdf">Export PDF</string>
+    <string name="cd_toolbar_settings">Customize toolbar</string>
+    <string name="cd_empty_illustration">Empty documents studio illustration</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_undo">Undo</string>
+    <string name="cd_redo">Redo</string>
+    <string name="cd_delete_page">Delete page</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_search">Search documents</string>
+    <string name="cd_clear_search">Clear search</string>
+
+    <string name="home_title">FolioPDF</string>
+    <string name="home_subtitle">Offline PDF Studio</string>
+    <string name="home_search_hint">Search documents…</string>
+    <string name="home_empty_title">Your studio is ready</string>
+    <string name="home_empty_body">Scan notes, receipts, or paperwork with the camera, or pick photos from your gallery. Everything stays private on your device.</string>
+    <string name="action_scan_camera">Scan with Camera</string>
+    <string name="action_pick_gallery">Pick from Gallery</string>
+    <string name="action_new_scan">New Scan</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_done">Done</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_share_pdf">Share PDF</string>
+    <string name="action_save_device">Save to Device</string>
+    <string name="action_apply_all">Apply to All Pages</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_reset_default">Reset to Default</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_open_editor">Open</string>
+    <string name="action_undo">Undo</string>
+
+    <string name="tool_add_page">Add Page</string>
+    <string name="tool_add_text">Text</string>
+    <string name="tool_filter">Filter</string>
+    <string name="tool_resize">Resize</string>
+    <string name="tool_retake">Retake</string>
+    <string name="tool_rotate">Rotate</string>
+    <string name="tool_markup">Mark Up</string>
+    <string name="tool_reorder">Reorder</string>
+    <string name="tool_delete">Delete</string>
+
+    <string name="insert_title">Insert New Page</string>
+    <string name="insert_start">At Start (Page 1)</string>
+    <string name="insert_before">Before Current Page</string>
+    <string name="insert_after">After Current Page</string>
+    <string name="insert_end">At End</string>
+
+    <string name="customize_title">Customize Toolbar</string>
+    <string name="customize_subtitle">Turn off tools you rarely use to keep the workspace clean. Disabled tools stay unloaded until switched back on.</string>
+    <string name="customize_min_one">Keep at least one tool visible in the toolbar.</string>
+
+    <string name="retake_title">Retake Current Page</string>
+    <string name="retake_keep_edits">Keep current filter &amp; overlays</string>
+    <string name="retake_reset_edits">Reset edits for fresh scan</string>
+
+    <string name="reorder_title">Reorder Pages</string>
+    <string name="reorder_hint">Long-press and drag any page to move it anywhere.</string>
+
+    <string name="filter_original">Original</string>
+    <string name="filter_auto_color">Auto Color</string>
+    <string name="filter_magic_color">Magic Color</string>
+    <string name="filter_crisp_bw">Crisp B&amp;W</string>
+    <string name="filter_grayscale">Grayscale</string>
+    <string name="filter_whiteboard">Whiteboard</string>
+
+    <string name="export_title">Export &amp; Share PDF</string>
+    <string name="export_file_name">Document name</string>
+    <string name="export_page_size">Page Size</string>
+    <string name="export_quality">Quality</string>
+    <string name="export_generating">Building PDF…</string>
+    <string name="export_saved_msg">PDF saved to device</string>
+    <string name="export_error_msg">Could not export PDF. Please try again.</string>
+
+    <string name="camera_permission_title">Camera Access Needed</string>
+    <string name="camera_permission_body">Grant camera permission to scan pages directly, or switch to Gallery to pick existing photos.</string>
+    <string name="camera_grant_permission">Allow Camera</string>
+    <string name="page_deleted_msg">Page deleted</string>
+    <string name="delete_doc_title">Delete Document?</string>
+    <string name="delete_doc_body">This removes the document and all its saved pages from this device.</string>
+    <string name="text_hint">Type something…</string>
+    <string name="drag_to_delete">Drag here to remove</string>
+</resources>
