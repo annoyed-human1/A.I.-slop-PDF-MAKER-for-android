@@ -48,8 +48,8 @@ class MainActivity : ComponentActivity() {
         // CRITICAL: Initialize Firebase App Check with launch intent BEFORE Compose UI or ViewModels.
         configureAppCheck(this, intent)
 
-        // Initialize bundled OpenCV native engine locally for in-app document detection.
-        com.example.engine.DocumentCornerDetector.ensureInitialized()
+        // Initialize bundled DocAligner LCNet-100 + OpenCV engines locally for in-app document detection.
+        com.example.engine.DocumentCornerDetector.ensureInitialized(applicationContext)
 
         enableEdgeToEdge()
         setContent {

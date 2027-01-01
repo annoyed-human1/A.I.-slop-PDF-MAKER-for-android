@@ -3,16 +3,22 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.util.Rational
+import android.view.Surface
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
@@ -65,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,10 +102,17 @@ import com.example.R
 import com.example.data.CameraScanMode
 import com.example.data.CropQuad
 import com.example.engine.DocumentCornerDetector
+import com.example.engine.ImagePipeline
+import com.example.engine.QuadMath
 import com.example.ui.CameraMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 @Composable
@@ -141,16 +155,19 @@ fun CameraScannerScreen(
         if (uris.isNotEmpty()) onGalleryUrisPicked(uris)
     }
 
+    val scope = rememberCoroutineScope()
     val capturedItems = remember { mutableStateListOf<Pair<String, CropQuad?>>() }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var scanMode by remember { mutableStateOf(CameraScanMode.AUTO_CAPTURE) }
     var detectedQuad by remember { mutableStateOf<CropQuad?>(null) }
     var detectionConfidence by remember { mutableFloatStateOf(0f) }
+    var detectionSource by remember { mutableStateOf(QuadMath.DetectionSource.NONE) }
     var stabilityProgress by remember { mutableFloatStateOf(0f) }
-    var analysisAspect by remember { mutableFloatStateOf(3f / 4f) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
     var showShutterFlash by remember { mutableStateOf(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
     val detectEnabled = scanMode != CameraScanMode.MANUAL
     val currentScanMode by rememberUpdatedState(scanMode)
@@ -160,6 +177,12 @@ fun CameraScannerScreen(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val lastAnalysisTs = remember { AtomicLong(0L) }
     val cornerTracker = remember { DocumentCornerDetector.CornerTracker() }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) {
+            DocumentCornerDetector.ensureInitialized(context.applicationContext)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { analysisExecutor.shutdownNow() }
@@ -188,6 +211,7 @@ fun CameraScannerScreen(
             cornerTracker.reset()
             detectedQuad = null
             detectionConfidence = 0f
+            detectionSource = QuadMath.DetectionSource.NONE
             stabilityProgress = 0f
         } else if (scanMode == CameraScanMode.EDGE_GUIDE) {
             stabilityProgress = 0f
@@ -200,12 +224,7 @@ fun CameraScannerScreen(
         }
     }
 
-    fun performCapture(forceManualQuad: Boolean = false) {
-        if (currentIsCapturing || !hasCameraPermission || cameraError != null) return
-        isCapturing = true
-        showShutterFlash = true
-        cornerTracker.markCaptured(cooldownMs = 1900L)
-        stabilityProgress = 0f
+    fun takeHighQualityShot(forceManualQuad: Boolean) {
         val capturedQuad = if (!forceManualQuad && currentScanMode != CameraScanMode.MANUAL) {
             currentDetectedQuad
         } else {
@@ -213,18 +232,34 @@ fun CameraScannerScreen(
         }
         val outFile = createTempFile()
         val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
+        showShutterFlash = true
         imageCapture.takePicture(
             outputOptions,
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    isCapturing = false
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val entry = outFile.absolutePath to capturedQuad
-                    if (isSingleShot) {
-                        onCapturedFilesConfirmed(listOf(entry))
-                    } else {
-                        capturedItems.add(entry)
+                    // Re-detect corners on the actual captured high-res photo for sharper alignment
+                    scope.launch {
+                        val finalQuad = if (!forceManualQuad && currentScanMode != CameraScanMode.MANUAL) {
+                            withContext(Dispatchers.Default) {
+                                val photoBmp = ImagePipeline.decodeOrientedBitmap(outFile.absolutePath, 1024)
+                                try {
+                                    photoBmp?.let { DocumentCornerDetector.detectFromBitmap(it) } ?: capturedQuad
+                                } finally {
+                                    photoBmp?.recycle()
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                        isCapturing = false
+                        val entry = outFile.absolutePath to finalQuad
+                        if (isSingleShot) {
+                            onCapturedFilesConfirmed(listOf(entry))
+                        } else {
+                            capturedItems.add(entry)
+                        }
                     }
                 }
 
@@ -234,6 +269,42 @@ fun CameraScannerScreen(
                 }
             },
         )
+    }
+
+    fun performCapture(forceManualQuad: Boolean = false) {
+        if (currentIsCapturing || !hasCameraPermission || cameraError != null) return
+        isCapturing = true
+        cornerTracker.markCaptured(cooldownMs = 2000L)
+        stabilityProgress = 0f
+
+        val cam = boundCamera
+        val pv = previewViewRef
+        if (cam != null && pv != null) {
+            // Focus and meter on frame center right before taking the high-quality photo
+            val fired = AtomicBoolean(false)
+            val mainExecutor = ContextCompat.getMainExecutor(context)
+            val triggerShot = {
+                if (fired.compareAndSet(false, true)) {
+                    takeHighQualityShot(forceManualQuad)
+                }
+            }
+            runCatching {
+                val centerPt = pv.meteringPointFactory.createPoint(0.5f, 0.5f)
+                val action = FocusMeteringAction.Builder(
+                    centerPt,
+                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                )
+                    .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                    .build()
+                val afFuture = cam.cameraControl.startFocusAndMetering(action)
+                afFuture.addListener({ triggerShot() }, mainExecutor)
+                pv.postDelayed({ triggerShot() }, 650L)
+            }.onFailure {
+                triggerShot()
+            }
+        } else {
+            takeHighQualityShot(forceManualQuad)
+        }
     }
 
     val currentPerformCapture by rememberUpdatedState(::performCapture)
@@ -257,81 +328,93 @@ fun CameraScannerScreen(
             .testTag("camera_scanner_screen"),
     ) {
         if (hasCameraPermission && cameraError == null) {
-            var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-
             DisposableEffect(lifecycleOwner, previewViewRef, detectEnabled) {
                 val view = previewViewRef ?: return@DisposableEffect onDispose {}
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 val mainExecutor = ContextCompat.getMainExecutor(context)
+                var disposed = false
+
                 cameraProviderFuture.addListener(
                     {
-                        runCatching {
-                            val provider = cameraProviderFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = view.surfaceProvider
-                            }
-                            provider.unbindAll()
-
-                            if (detectEnabled) {
-                                val analyzer = ImageAnalysis.Builder()
-                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        if (disposed) return@addListener
+                        view.post {
+                            if (disposed) return@post
+                            runCatching {
+                                val provider = cameraProviderFuture.get()
+                                val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+                                val preview = Preview.Builder()
+                                    .setTargetRotation(displayRotation)
                                     .build()
-                                analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
-                                    try {
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastAnalysisTs.get() >= 85L && !currentIsCapturing) {
-                                            lastAnalysisTs.set(now)
-                                            val rot = ((imageProxy.imageInfo.rotationDegrees % 360) + 360) % 360
-                                            val uprightW = if (rot == 90 || rot == 270) imageProxy.height else imageProxy.width
-                                            val uprightH = if (rot == 90 || rot == 270) imageProxy.width else imageProxy.height
-                                            val aspect = if (uprightH > 0) uprightW.toFloat() / uprightH.toFloat() else 0.75f
+                                    .also { it.surfaceProvider = view.surfaceProvider }
 
-                                            val rawResult = DocumentCornerDetector.detectFromImageProxy(imageProxy)
-                                            val tracked = cornerTracker.update(rawResult)
+                                imageCapture.targetRotation = displayRotation
 
-                                            mainExecutor.execute {
-                                                analysisAspect = aspect
-                                                detectedQuad = tracked.quad
-                                                detectionConfidence = tracked.confidence
-                                                stabilityProgress = if (currentScanMode == CameraScanMode.AUTO_CAPTURE) {
-                                                    tracked.stabilityProgress
-                                                } else {
-                                                    0f
-                                                }
-                                                if (tracked.readyToAutoCapture &&
-                                                    currentScanMode == CameraScanMode.AUTO_CAPTURE &&
-                                                    !currentIsCapturing
-                                                ) {
-                                                    currentPerformCapture(false)
+                                // Share one ViewPort across Preview, Analysis, and Capture so corners align 1:1
+                                val sharedViewPort = view.viewPort ?: ViewPort.Builder(
+                                    Rational(view.width.coerceAtLeast(3), view.height.coerceAtLeast(4)),
+                                    displayRotation,
+                                ).setScaleType(ViewPort.FILL_CENTER).build()
+
+                                val useCaseGroupBuilder = UseCaseGroup.Builder()
+                                    .setViewPort(sharedViewPort)
+                                    .addUseCase(preview)
+                                    .addUseCase(imageCapture)
+
+                                if (detectEnabled) {
+                                    val analyzer = ImageAnalysis.Builder()
+                                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                                        .setTargetRotation(displayRotation)
+                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                        .build()
+                                    analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        try {
+                                            val now = System.currentTimeMillis()
+                                            // Rate-limit live inference (~4.5 fps) so preview stays silky smooth
+                                            if (now - lastAnalysisTs.get() >= 220L && !currentIsCapturing) {
+                                                lastAnalysisTs.set(now)
+                                                val rawResult = DocumentCornerDetector.detectFromRgbaImageProxy(imageProxy)
+                                                val tracked = cornerTracker.update(rawResult)
+
+                                                mainExecutor.execute {
+                                                    detectedQuad = tracked.quad
+                                                    detectionConfidence = tracked.confidence
+                                                    detectionSource = tracked.source
+                                                    stabilityProgress = if (currentScanMode == CameraScanMode.AUTO_CAPTURE) {
+                                                        tracked.stabilityProgress
+                                                    } else {
+                                                        0f
+                                                    }
+                                                    if (tracked.readyToAutoCapture &&
+                                                        currentScanMode == CameraScanMode.AUTO_CAPTURE &&
+                                                        !currentIsCapturing
+                                                    ) {
+                                                        currentPerformCapture(false)
+                                                    }
                                                 }
                                             }
+                                        } finally {
+                                            imageProxy.close()
                                         }
-                                    } finally {
-                                        imageProxy.close()
                                     }
+                                    useCaseGroupBuilder.addUseCase(analyzer)
                                 }
-                                provider.bindToLifecycle(
+
+                                provider.unbindAll()
+                                boundCamera = provider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture,
-                                    analyzer,
+                                    useCaseGroupBuilder.build(),
                                 )
-                            } else {
-                                provider.bindToLifecycle(
-                                    lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture,
-                                )
+                            }.onFailure { err ->
+                                cameraError = err.message ?: "Camera unavailable on this device"
                             }
-                        }.onFailure { err ->
-                            cameraError = err.message ?: "Camera unavailable on this device"
                         }
                     },
                     mainExecutor,
                 )
                 onDispose {
+                    disposed = true
+                    boundCamera = null
                     runCatching {
                         if (cameraProviderFuture.isDone) {
                             cameraProviderFuture.get().unbindAll()
@@ -368,16 +451,9 @@ fun CameraScannerScreen(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val activeQuad = if (detectEnabled) detectedQuad else null
                 if (activeQuad != null) {
-                    val viewAspect = if (size.height > 0f) size.width / size.height else 0.56f
-                    val (drawW, drawH) = if (analysisAspect > viewAspect) {
-                        (size.height * analysisAspect) to size.height
-                    } else {
-                        size.width to (size.width / analysisAspect)
-                    }
-                    val offsetX = (size.width - drawW) / 2f
-                    val offsetY = (size.height - drawH) / 2f
+                    // Shared ViewPort aligns normalized cropRect coords 1:1 with the visible PreviewView
                     val pts = activeQuad.asPoints().map {
-                        Offset(offsetX + it.x * drawW, offsetY + it.y * drawH)
+                        Offset(it.x * size.width, it.y * size.height)
                     }
                     val path = Path().apply {
                         moveTo(pts[0].x, pts[0].y)
@@ -609,11 +685,13 @@ fun CameraScannerScreen(
 
             if (hasCameraPermission && cameraError == null) {
                 Spacer(Modifier.height(8.dp))
+                val engineTag = if (detectionSource != QuadMath.DetectionSource.NONE) " · ${detectionSource.label}" else ""
                 val statusText = when {
                     scanMode == CameraScanMode.MANUAL -> "Manual frame · crop later in Resize"
-                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.7f -> "Hold steady — snapping…"
-                    scanMode == CameraScanMode.AUTO_CAPTURE && detectedQuad != null -> "4 corners detected — hold steady"
-                    scanMode == CameraScanMode.EDGE_GUIDE && detectedQuad != null -> "Corners locked — tap shutter"
+                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.7f -> "Hold steady — snapping…$engineTag"
+                    scanMode == CameraScanMode.AUTO_CAPTURE && detectedQuad != null -> "Corners locked — hold steady$engineTag"
+                    scanMode == CameraScanMode.EDGE_GUIDE && detectedQuad != null -> "Corners locked — tap shutter$engineTag"
+                    DocumentCornerDetector.isNeuralEngineReady() -> "DocAligner AI active — align page"
                     else -> "Align a document page inside the frame"
                 }
                 Surface(

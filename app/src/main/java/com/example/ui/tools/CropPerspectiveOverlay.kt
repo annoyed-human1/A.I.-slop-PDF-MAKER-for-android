@@ -131,6 +131,7 @@ fun CropPerspectiveOverlay(
             topRight = NormalizedPoint(1f - dx, dy),
             bottomRight = NormalizedPoint(1f - dx, 1f - dy),
             bottomLeft = NormalizedPoint(dx, 1f - dy),
+            dewarpEnabled = quad.dewarpEnabled,
         )
     }
 
@@ -428,12 +429,12 @@ fun CropPerspectiveOverlay(
                             val bmp = rawBitmap ?: return@Surface
                             scope.launch {
                                 val detected = withContext(Dispatchers.Default) {
-                                    DocumentCornerDetector.detectFromBitmap(bmp)
+                                    DocumentCornerDetector.detectFromBitmapWithConfidence(bmp)
                                 }
                                 if (detected != null) {
-                                    quad = detected
+                                    quad = detected.quad.copy(dewarpEnabled = quad.dewarpEnabled)
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    detectMessage = "Edge detector snapped corners"
+                                    detectMessage = "${detected.source.label} snapped corners"
                                 } else {
                                     detectMessage = "Couldn't detect edges — try AI or drag manually"
                                 }
@@ -447,7 +448,37 @@ fun CropPerspectiveOverlay(
                             .testTag("crop_auto_detect_btn"),
                     ) {
                         Text(
-                            text = "Edge",
+                            text = "Auto",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+
+                    Surface(
+                        onClick = {
+                            val next = !quad.dewarpEnabled
+                            quad = quad.copy(dewarpEnabled = next)
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            detectMessage = if (next) {
+                                "Book dewarp ON — flattens curved text lines on save"
+                            } else {
+                                "Book dewarp OFF — flat perspective warp only"
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (quad.dewarpEnabled) coralColor else Color.White.copy(alpha = 0.12f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (quad.dewarpEnabled) coralColor else Color.White.copy(alpha = 0.25f),
+                        ),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("crop_dewarp_toggle_btn"),
+                    ) {
+                        Text(
+                            text = if (quad.dewarpEnabled) "Dewarp ✓" else "Dewarp",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
                             modifier = Modifier.padding(vertical = 10.dp),
@@ -468,7 +499,7 @@ fun CropPerspectiveOverlay(
                             shape = RoundedCornerShape(12.dp),
                             color = Color.White.copy(alpha = 0.1f),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier.weight(0.9f),
+                            modifier = Modifier.weight(0.8f),
                         ) {
                             Text(
                                 text = label,

@@ -195,6 +195,7 @@ data class CropQuad(
     val topRight: NormalizedPoint = NormalizedPoint(1f, 0f),
     val bottomRight: NormalizedPoint = NormalizedPoint(1f, 1f),
     val bottomLeft: NormalizedPoint = NormalizedPoint(0f, 1f),
+    val dewarpEnabled: Boolean = false,
 ) {
     fun isFullFrame(epsilon: Float = 0.005f): Boolean =
         topLeft.x <= epsilon && topLeft.y <= epsilon &&
@@ -275,6 +276,7 @@ object OverlaySerializer {
         obj.put("bry", quad.bottomRight.y.toDouble())
         obj.put("blx", quad.bottomLeft.x.toDouble())
         obj.put("bly", quad.bottomLeft.y.toDouble())
+        obj.put("dewarp", quad.dewarpEnabled)
         return obj.toString()
     }
 
@@ -287,6 +289,7 @@ object OverlaySerializer {
                 topRight = NormalizedPoint(obj.getDouble("trx").toFloat(), obj.getDouble("try").toFloat()),
                 bottomRight = NormalizedPoint(obj.getDouble("brx").toFloat(), obj.getDouble("bry").toFloat()),
                 bottomLeft = NormalizedPoint(obj.getDouble("blx").toFloat(), obj.getDouble("bly").toFloat()),
+                dewarpEnabled = obj.optBoolean("dewarp", false),
             )
         }.getOrDefault(CropQuad.FULL)
     }

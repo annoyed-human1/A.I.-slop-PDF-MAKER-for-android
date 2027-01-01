@@ -183,7 +183,7 @@ object ImagePipeline {
         val dstH = max(leftHeight, rightHeight).roundToInt().coerceIn(64, source.height.coerceAtLeast(64))
 
         // Prefer real OpenCV cubic perspective warp when native engine is active
-        if (DocumentCornerDetector.ensureInitialized()) {
+        if (OpenCvFallbackDetector.ensureInitialized()) {
             val warped = runCatching {
                 val srcMat = org.opencv.core.Mat()
                 val dstMat = org.opencv.core.Mat()
@@ -272,8 +272,16 @@ object ImagePipeline {
         val cropped = applyPerspectiveWarp(raw, quad)
         if (cropped !== raw) raw.recycle()
 
-        val rotated = applyRotation(cropped, page.rotationDegrees)
-        if (rotated !== cropped) cropped.recycle()
+        val dewarped = if (quad.dewarpEnabled) {
+            BookDewarpEngine.dewarpBookPage(cropped).also {
+                if (it !== cropped) cropped.recycle()
+            }
+        } else {
+            cropped
+        }
+
+        val rotated = applyRotation(dewarped, page.rotationDegrees)
+        if (rotated !== dewarped) dewarped.recycle()
 
         val preset = overrideFilter ?: FilterPreset.fromName(page.filterPreset)
         val filtered = applyFilter(rotated, preset)

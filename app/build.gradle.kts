@@ -63,6 +63,9 @@ android {
     compose = true
     buildConfig = true
   }
+  androidResources {
+    noCompress += "tflite"
+  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
@@ -117,6 +120,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   // implementation(libs.play.services.mlkit.document.scanner)
   implementation(libs.opencv)
+  implementation(libs.litert)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
