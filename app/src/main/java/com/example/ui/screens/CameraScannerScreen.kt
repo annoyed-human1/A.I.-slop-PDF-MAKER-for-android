@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.util.Rational
 import android.view.Surface
@@ -10,6 +11,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -28,6 +32,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +46,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,11 +56,16 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FlashAuto
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SquareFoot
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -86,6 +98,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,8 +112,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.CameraScanMode
 import com.example.data.CropQuad
+import com.example.data.ScanEngineMode
 import com.example.engine.DocumentCornerDetector
 import com.example.engine.ImagePipeline
 import com.example.engine.QuadMath
@@ -115,6 +128,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+private enum class FocusUiState {
+    IDLE,
+    FOCUSING,
+    LOCKED,
+    FAILED,
+}
+
+@OptIn(ExperimentalCamera2Interop::class)
 @Composable
 fun CameraScannerScreen(
     mode: CameraMode,
@@ -158,7 +179,8 @@ fun CameraScannerScreen(
     val scope = rememberCoroutineScope()
     val capturedItems = remember { mutableStateListOf<Pair<String, CropQuad?>>() }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
-    var scanMode by remember { mutableStateOf(CameraScanMode.AUTO_CAPTURE) }
+    var engineMode by remember { mutableStateOf(ScanEngineMode.DOCUMENTS) }
+    var autoSnapEnabled by remember { mutableStateOf(true) }
     var detectedQuad by remember { mutableStateOf<CropQuad?>(null) }
     var detectionConfidence by remember { mutableFloatStateOf(0f) }
     var detectionSource by remember { mutableStateOf(QuadMath.DetectionSource.NONE) }
@@ -168,14 +190,24 @@ fun CameraScannerScreen(
     var showShutterFlash by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var focusUiState by remember { mutableStateOf(FocusUiState.IDLE) }
+    var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+    var lastFocusNorm by remember { mutableStateOf<Offset?>(null) }
+    var focusLocked by remember { mutableStateOf(false) }
+    var focusRequestNonce by remember { mutableIntStateOf(0) }
+    var showFocusReticle by remember { mutableStateOf(false) }
 
-    val detectEnabled = scanMode != CameraScanMode.MANUAL
-    val currentScanMode by rememberUpdatedState(scanMode)
+    val detectEnabled = engineMode != ScanEngineMode.MANUAL
+    val currentEngineMode by rememberUpdatedState(engineMode)
+    val currentAutoSnapEnabled by rememberUpdatedState(autoSnapEnabled)
     val currentIsCapturing by rememberUpdatedState(isCapturing)
     val currentDetectedQuad by rememberUpdatedState(detectedQuad)
+    val currentFocusLocked by rememberUpdatedState(focusLocked)
+    val currentFocusUiState by rememberUpdatedState(focusUiState)
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val lastAnalysisTs = remember { AtomicLong(0L) }
+    val focusCounter = remember { AtomicLong(0L) }
     val cornerTracker = remember { DocumentCornerDetector.CornerTracker() }
 
     LaunchedEffect(Unit) {
@@ -191,6 +223,7 @@ fun CameraScannerScreen(
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(95)
             .setFlashMode(flashMode)
             .build()
     }
@@ -206,14 +239,18 @@ fun CameraScannerScreen(
         }
     }
 
-    LaunchedEffect(scanMode) {
-        if (scanMode == CameraScanMode.MANUAL) {
-            cornerTracker.reset()
-            detectedQuad = null
-            detectionConfidence = 0f
-            detectionSource = QuadMath.DetectionSource.NONE
-            stabilityProgress = 0f
-        } else if (scanMode == CameraScanMode.EDGE_GUIDE) {
+    LaunchedEffect(engineMode) {
+        // Strictly reset tracking state whenever user switches scan engine so old outlines never linger
+        cornerTracker.reset()
+        lastAnalysisTs.set(0L)
+        detectedQuad = null
+        detectionConfidence = 0f
+        detectionSource = QuadMath.DetectionSource.NONE
+        stabilityProgress = 0f
+    }
+
+    LaunchedEffect(autoSnapEnabled) {
+        if (!autoSnapEnabled) {
             stabilityProgress = 0f
         }
     }
@@ -224,8 +261,128 @@ fun CameraScannerScreen(
         }
     }
 
-    fun takeHighQualityShot(forceManualQuad: Boolean) {
-        val capturedQuad = if (!forceManualQuad && currentScanMode != CameraScanMode.MANUAL) {
+    LaunchedEffect(focusRequestNonce, focusUiState, focusLocked) {
+        if (showFocusReticle && !focusLocked && (focusUiState == FocusUiState.LOCKED || focusUiState == FocusUiState.FAILED)) {
+            delay(1500)
+            showFocusReticle = false
+        }
+    }
+
+    fun applyContinuousAf(camera: Camera) {
+        runCatching {
+            val cam2 = Camera2CameraControl.from(camera.cameraControl)
+            cam2.captureRequestOptions = CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                )
+                .build()
+        }
+    }
+
+    fun focusAtPixel(
+        pixel: Offset,
+        lock: Boolean,
+        displayReticle: Boolean,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val cam = boundCamera
+        val pv = previewViewRef
+        if (cam == null || pv == null || pv.width <= 0 || pv.height <= 0) {
+            onComplete?.invoke(false)
+            return
+        }
+        val px = pixel.x.coerceIn(0f, pv.width.toFloat())
+        val py = pixel.y.coerceIn(0f, pv.height.toFloat())
+        val reqId = focusCounter.incrementAndGet()
+
+        if (displayReticle) {
+            focusTapOffset = Offset(px, py)
+            lastFocusNorm = Offset(px / pv.width.toFloat(), py / pv.height.toFloat())
+            focusUiState = FocusUiState.FOCUSING
+            showFocusReticle = true
+            focusRequestNonce++
+        }
+
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        runCatching {
+            val meteringPt = pv.meteringPointFactory.createPoint(px, py)
+            val builder = FocusMeteringAction.Builder(
+                meteringPt,
+                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+            )
+            if (lock) {
+                builder.disableAutoCancel()
+            } else {
+                builder.setAutoCancelDuration(5, TimeUnit.SECONDS)
+            }
+            val afFuture = cam.cameraControl.startFocusAndMetering(builder.build())
+            afFuture.addListener(
+                {
+                    val success = runCatching { afFuture.get().isFocusSuccessful }.getOrDefault(false)
+                    if (focusCounter.get() == reqId) {
+                        focusUiState = if (success) FocusUiState.LOCKED else FocusUiState.FAILED
+                        if (success && displayReticle) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                    onComplete?.invoke(success)
+                },
+                mainExecutor,
+            )
+        }.onFailure {
+            if (focusCounter.get() == reqId) {
+                focusUiState = FocusUiState.FAILED
+            }
+            onComplete?.invoke(false)
+        }
+    }
+
+    fun preferredFocusPixel(pv: PreviewView): Offset {
+        val w = pv.width.toFloat()
+        val h = pv.height.toFloat()
+        val norm = lastFocusNorm
+        if (norm != null && currentFocusLocked) {
+            return Offset((norm.x * w).coerceIn(0f, w), (norm.y * h).coerceIn(0f, h))
+        }
+        val quad = currentDetectedQuad
+        if (quad != null) {
+            val pts = quad.asPoints()
+            val cx = (pts.sumOf { it.x.toDouble() }.toFloat() * 0.25f).coerceIn(0.1f, 0.9f)
+            val cy = (pts.sumOf { it.y.toDouble() }.toFloat() * 0.25f).coerceIn(0.1f, 0.9f)
+            return Offset(cx * w, cy * h)
+        }
+        if (norm != null) {
+            return Offset((norm.x * w).coerceIn(0f, w), (norm.y * h).coerceIn(0f, h))
+        }
+        return Offset(w * 0.5f, h * 0.5f)
+    }
+
+    fun toggleFocusLock() {
+        val cam = boundCamera ?: return
+        val pv = previewViewRef ?: return
+        if (focusLocked) {
+            focusLocked = false
+            focusUiState = FocusUiState.IDLE
+            showFocusReticle = false
+            lastFocusNorm = null
+            runCatching { cam.cameraControl.cancelFocusAndMetering() }
+            applyContinuousAf(cam)
+        } else {
+            focusLocked = true
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (pv.width > 0 && pv.height > 0) {
+                focusAtPixel(preferredFocusPixel(pv), lock = true, displayReticle = true)
+            }
+        }
+    }
+
+    fun takeHighQualityShot(
+        forceManualQuad: Boolean,
+        shotMode: ScanEngineMode,
+        sendToAi: Boolean = false,
+    ) {
+        val capturedQuad = if (!forceManualQuad && shotMode != ScanEngineMode.MANUAL) {
             currentDetectedQuad
         } else {
             null
@@ -239,16 +396,27 @@ fun CameraScannerScreen(
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    // Re-detect corners on the actual captured high-res photo for sharper alignment
+                    if (sendToAi) {
+                        isCapturing = false
+                        onAnalyzeWithAi(outFile.absolutePath)
+                        return
+                    }
+                    // Re-detect corners strictly with the engine selected when the shutter fired
                     scope.launch {
-                        val finalQuad = if (!forceManualQuad && currentScanMode != CameraScanMode.MANUAL) {
-                            withContext(Dispatchers.Default) {
+                        val finalQuad = if (!forceManualQuad && shotMode != ScanEngineMode.MANUAL) {
+                            val detected = withContext(Dispatchers.Default) {
                                 val photoBmp = ImagePipeline.decodeOrientedBitmap(outFile.absolutePath, 1024)
                                 try {
-                                    photoBmp?.let { DocumentCornerDetector.detectFromBitmap(it) } ?: capturedQuad
+                                    photoBmp?.let { DocumentCornerDetector.detectFromBitmap(it, shotMode) }
+                                        ?: capturedQuad
                                 } finally {
                                     photoBmp?.recycle()
                                 }
+                            }
+                            when {
+                                shotMode.autoDewarp -> (detected ?: CropQuad.FULL).copy(dewarpEnabled = true)
+                                detected != null -> detected.copy(dewarpEnabled = false)
+                                else -> null
                             }
                         } else {
                             null
@@ -271,40 +439,39 @@ fun CameraScannerScreen(
         )
     }
 
-    fun performCapture(forceManualQuad: Boolean = false) {
+    fun performCapture(forceManualQuad: Boolean = false, sendToAi: Boolean = false) {
         if (currentIsCapturing || !hasCameraPermission || cameraError != null) return
         isCapturing = true
+        val shotMode = currentEngineMode
         cornerTracker.markCaptured(cooldownMs = 2000L)
         stabilityProgress = 0f
 
         val cam = boundCamera
         val pv = previewViewRef
-        if (cam != null && pv != null) {
-            // Focus and meter on frame center right before taking the high-quality photo
-            val fired = AtomicBoolean(false)
-            val mainExecutor = ContextCompat.getMainExecutor(context)
-            val triggerShot = {
-                if (fired.compareAndSet(false, true)) {
-                    takeHighQualityShot(forceManualQuad)
-                }
-            }
-            runCatching {
-                val centerPt = pv.meteringPointFactory.createPoint(0.5f, 0.5f)
-                val action = FocusMeteringAction.Builder(
-                    centerPt,
-                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
-                )
-                    .setAutoCancelDuration(2, TimeUnit.SECONDS)
-                    .build()
-                val afFuture = cam.cameraControl.startFocusAndMetering(action)
-                afFuture.addListener({ triggerShot() }, mainExecutor)
-                pv.postDelayed({ triggerShot() }, 650L)
-            }.onFailure {
-                triggerShot()
-            }
-        } else {
-            takeHighQualityShot(forceManualQuad)
+        // Keep user's locked focus untouched if already pinned and achieved
+        if (cam == null || pv == null || pv.width <= 0 || pv.height <= 0 ||
+            (currentFocusLocked && currentFocusUiState == FocusUiState.LOCKED)
+        ) {
+            takeHighQualityShot(forceManualQuad, shotMode, sendToAi)
+            return
         }
+
+        // Focus & meter on actual view pixel coordinates (never normalized 0.5f, 0.5f!)
+        val fired = AtomicBoolean(false)
+        val triggerShot = {
+            if (fired.compareAndSet(false, true)) {
+                takeHighQualityShot(forceManualQuad, shotMode, sendToAi)
+            }
+        }
+        val targetPixel = preferredFocusPixel(pv)
+        focusAtPixel(
+            pixel = targetPixel,
+            lock = currentFocusLocked,
+            displayReticle = true,
+            onComplete = { triggerShot() },
+        )
+        // Give lens up to 1400ms to rack focus sharply from far to close-up document
+        pv.postDelayed({ triggerShot() }, 1400L)
     }
 
     val currentPerformCapture by rememberUpdatedState(::performCapture)
@@ -371,24 +538,33 @@ fun CameraScannerScreen(
                                             val now = System.currentTimeMillis()
                                             // Rate-limit live inference (~4.5 fps) so preview stays silky smooth
                                             if (now - lastAnalysisTs.get() >= 220L && !currentIsCapturing) {
-                                                lastAnalysisTs.set(now)
-                                                val rawResult = DocumentCornerDetector.detectFromRgbaImageProxy(imageProxy)
-                                                val tracked = cornerTracker.update(rawResult)
-
-                                                mainExecutor.execute {
-                                                    detectedQuad = tracked.quad
-                                                    detectionConfidence = tracked.confidence
-                                                    detectionSource = tracked.source
-                                                    stabilityProgress = if (currentScanMode == CameraScanMode.AUTO_CAPTURE) {
-                                                        tracked.stabilityProgress
-                                                    } else {
-                                                        0f
-                                                    }
-                                                    if (tracked.readyToAutoCapture &&
-                                                        currentScanMode == CameraScanMode.AUTO_CAPTURE &&
-                                                        !currentIsCapturing
-                                                    ) {
-                                                        currentPerformCapture(false)
+                                                val modeSnapshot = currentEngineMode
+                                                if (modeSnapshot != ScanEngineMode.MANUAL) {
+                                                    lastAnalysisTs.set(now)
+                                                    val rawResult = DocumentCornerDetector.detectFromRgbaImageProxy(
+                                                        imageProxy = imageProxy,
+                                                        engineMode = modeSnapshot,
+                                                    )
+                                                    if (currentEngineMode == modeSnapshot) {
+                                                        val tracked = cornerTracker.update(rawResult)
+                                                        mainExecutor.execute {
+                                                            // Discard stale frames if user switched engine while frame was processing
+                                                            if (currentEngineMode != modeSnapshot) return@execute
+                                                            detectedQuad = tracked.quad
+                                                            detectionConfidence = tracked.confidence
+                                                            detectionSource = tracked.source
+                                                            stabilityProgress = if (currentAutoSnapEnabled) {
+                                                                tracked.stabilityProgress
+                                                            } else {
+                                                                0f
+                                                            }
+                                                            if (tracked.readyToAutoCapture &&
+                                                                currentAutoSnapEnabled &&
+                                                                !currentIsCapturing
+                                                            ) {
+                                                                currentPerformCapture(false, false)
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -400,11 +576,30 @@ fun CameraScannerScreen(
                                 }
 
                                 provider.unbindAll()
-                                boundCamera = provider.bindToLifecycle(
+                                val camera = provider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,
                                     useCaseGroupBuilder.build(),
                                 )
+                                boundCamera = camera
+                                applyContinuousAf(camera)
+                                // Kick off an initial center AF/AE focus using real view pixel coords
+                                view.post {
+                                    if (!disposed && view.width > 0 && view.height > 0 && !focusLocked) {
+                                        val cx = view.width * 0.5f
+                                        val cy = view.height * 0.5f
+                                        runCatching {
+                                            val pt = view.meteringPointFactory.createPoint(cx, cy)
+                                            val initAction = FocusMeteringAction.Builder(
+                                                pt,
+                                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                                            )
+                                                .setAutoCancelDuration(5, TimeUnit.SECONDS)
+                                                .build()
+                                            camera.cameraControl.startFocusAndMetering(initAction)
+                                        }
+                                    }
+                                }
                             }.onFailure { err ->
                                 cameraError = err.message ?: "Camera unavailable on this device"
                             }
@@ -437,10 +632,27 @@ fun CameraScannerScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
+            // Tap anywhere on the preview to focus & meter cleanly (behind top/bottom controls)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { tapOffset ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            focusAtPixel(
+                                pixel = tapOffset,
+                                lock = focusLocked,
+                                displayReticle = true,
+                            )
+                        }
+                    }
+                    .testTag("camera_tap_focus_layer"),
+            )
+
             // Live 4-Corner Polygon Overlay (with confidence tint + corner handles) OR Manual Reticle
             val animatedPolyColor by animateColorAsState(
                 targetValue = when {
-                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.35f -> detectedGreen
+                    autoSnapEnabled && stabilityProgress >= 0.35f -> detectedGreen
                     detectionConfidence >= 0.56f -> detectedGreen
                     else -> lockingAmber
                 },
@@ -503,6 +715,49 @@ fun CameraScannerScreen(
                     drawLine(guideColor, Offset(left, bottom), Offset(left, bottom - cornerLen), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeW, StrokeCap.Round)
                     drawLine(guideColor, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeW, StrokeCap.Round)
+                }
+            }
+
+            // Animated tap-to-focus reticle (white while focusing, green when locked, amber if failed)
+            val reticleScale by animateFloatAsState(
+                targetValue = if (focusUiState == FocusUiState.FOCUSING) 1.28f else 1.0f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+                label = "focus_reticle_scale",
+            )
+            val reticleColor by animateColorAsState(
+                targetValue = when (focusUiState) {
+                    FocusUiState.LOCKED -> detectedGreen
+                    FocusUiState.FAILED -> lockingAmber
+                    else -> Color.White
+                },
+                animationSpec = tween(150),
+                label = "focus_reticle_color",
+            )
+            if (showFocusReticle) {
+                val tapPt = focusTapOffset
+                if (tapPt != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val half = 34.dp.toPx() * reticleScale
+                        val corner = 12.dp.toPx()
+                        val alpha = if (focusLocked && focusUiState == FocusUiState.LOCKED) 0.72f else 0.96f
+                        val c = reticleColor.copy(alpha = alpha)
+                        val strokeW = 2.4.dp.toPx()
+                        val l = tapPt.x - half
+                        val r = tapPt.x + half
+                        val t = tapPt.y - half
+                        val b = tapPt.y + half
+
+                        // Corner bracket reticle
+                        drawLine(c, Offset(l, t), Offset(l + corner, t), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(l, t), Offset(l, t + corner), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(r, t), Offset(r - corner, t), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(r, t), Offset(r, t + corner), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(l, b), Offset(l + corner, b), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(l, b), Offset(l, b - corner), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(r, b), Offset(r - corner, b), strokeW, StrokeCap.Round)
+                        drawLine(c, Offset(r, b), Offset(r, b - corner), strokeW, StrokeCap.Round)
+                        drawCircle(c, radius = 3.dp.toPx(), center = tapPt)
+                    }
                 }
             }
 
@@ -606,32 +861,28 @@ fun CameraScannerScreen(
                     }
                 }
 
-                // 3-Mode Built-in Scanner Switcher (Auto Scan / Edge Detect / Manual)
-                if (hasCameraPermission && cameraError == null) {
+                // Auto-Snap vs Tap toggle (only when an active detector engine is selected)
+                if (hasCameraPermission && cameraError == null && detectEnabled) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = Color.Black.copy(alpha = 0.58f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                        modifier = Modifier.testTag("camera_mode_selector"),
+                        modifier = Modifier.testTag("camera_autosnap_selector"),
                     ) {
                         Row(
                             modifier = Modifier.padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            CameraScanMode.entries.forEach { option ->
-                                val selected = scanMode == option
+                            listOf(true to "Auto", false to "Tap").forEach { (isAuto, label) ->
+                                val selected = autoSnapEnabled == isAuto
                                 Surface(
-                                    onClick = { scanMode = option },
+                                    onClick = { autoSnapEnabled = isAuto },
                                     shape = RoundedCornerShape(20.dp),
                                     color = if (selected) accentColor else Color.Transparent,
-                                    modifier = Modifier.testTag("camera_mode_${option.name.lowercase()}"),
+                                    modifier = Modifier.testTag(if (isAuto) "camera_trigger_auto" else "camera_trigger_tap"),
                                 ) {
                                     Text(
-                                        text = when (option) {
-                                            CameraScanMode.AUTO_CAPTURE -> "Auto"
-                                            CameraScanMode.EDGE_GUIDE -> "Edges"
-                                            CameraScanMode.MANUAL -> "Manual"
-                                        },
+                                        text = label,
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         ),
@@ -648,7 +899,7 @@ fun CameraScannerScreen(
                         color = Color.Black.copy(alpha = 0.45f),
                     ) {
                         Text(
-                            text = modeLabel,
+                            text = if (hasCameraPermission && cameraError == null) "Manual Crop" else modeLabel,
                             style = MaterialTheme.typography.titleSmall,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -656,48 +907,75 @@ fun CameraScannerScreen(
                     }
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.50f),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = {
-                            flashMode = when (flashMode) {
-                                ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                                ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-                                else -> ImageCapture.FLASH_MODE_AUTO
+                    if (hasCameraPermission && cameraError == null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (focusLocked) accentColor.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.50f),
+                        ) {
+                            IconButton(
+                                onClick = { toggleFocusLock() },
+                                modifier = Modifier.testTag("camera_focus_lock_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = if (focusLocked) Icons.Outlined.Lock else Icons.Outlined.CenterFocusStrong,
+                                    contentDescription = if (focusLocked) "Unlock autofocus" else "Lock focus on page",
+                                    tint = Color.White,
+                                )
                             }
-                        },
-                        modifier = Modifier.testTag("camera_flash_btn"),
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.50f),
                     ) {
-                        Icon(
-                            imageVector = when (flashMode) {
-                                ImageCapture.FLASH_MODE_ON -> Icons.Outlined.FlashOn
-                                ImageCapture.FLASH_MODE_OFF -> Icons.Outlined.FlashOff
-                                else -> Icons.Outlined.FlashAuto
+                        IconButton(
+                            onClick = {
+                                flashMode = when (flashMode) {
+                                    ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                                    ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                                    else -> ImageCapture.FLASH_MODE_AUTO
+                                }
                             },
-                            contentDescription = stringResource(R.string.cd_flash_toggle),
-                            tint = Color.White,
-                        )
+                            modifier = Modifier.testTag("camera_flash_btn"),
+                        ) {
+                            Icon(
+                                imageVector = when (flashMode) {
+                                    ImageCapture.FLASH_MODE_ON -> Icons.Outlined.FlashOn
+                                    ImageCapture.FLASH_MODE_OFF -> Icons.Outlined.FlashOff
+                                    else -> Icons.Outlined.FlashAuto
+                                },
+                                contentDescription = stringResource(R.string.cd_flash_toggle),
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
 
             if (hasCameraPermission && cameraError == null) {
                 Spacer(Modifier.height(8.dp))
-                val engineTag = if (detectionSource != QuadMath.DetectionSource.NONE) " · ${detectionSource.label}" else ""
                 val statusText = when {
-                    scanMode == CameraScanMode.MANUAL -> "Manual frame · crop later in Resize"
-                    scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress >= 0.7f -> "Hold steady — snapping…$engineTag"
-                    scanMode == CameraScanMode.AUTO_CAPTURE && detectedQuad != null -> "Corners locked — hold steady$engineTag"
-                    scanMode == CameraScanMode.EDGE_GUIDE && detectedQuad != null -> "Corners locked — tap shutter$engineTag"
-                    DocumentCornerDetector.isNeuralEngineReady() -> "DocAligner AI active — align page"
-                    else -> "Align a document page inside the frame"
+                    focusUiState == FocusUiState.FOCUSING -> "Focusing… hold steady"
+                    focusUiState == FocusUiState.FAILED -> "Focus missed — step back or tap page"
+                    focusLocked && focusUiState == FocusUiState.LOCKED -> "AF Locked · ${engineMode.engineName}"
+                    engineMode == ScanEngineMode.MANUAL -> "Manual · tap page to focus"
+                    !DocumentCornerDetector.isEngineReady(engineMode) -> "${engineMode.engineName} loading…"
+                    autoSnapEnabled && stabilityProgress >= 0.7f -> "${engineMode.engineName} · Hold steady — snapping…"
+                    detectedQuad != null && autoSnapEnabled -> "${engineMode.engineName} locked — hold steady"
+                    detectedQuad != null -> "${engineMode.engineName} locked — tap shutter"
+                    engineMode == ScanEngineMode.BOOK -> "DocAligner + Dewarp · tap page to focus"
+                    engineMode == ScanEngineMode.EDGES -> "OpenCV only · tap page to focus"
+                    else -> "DocAligner AI only · tap page to focus"
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = when {
-                        detectEnabled && stabilityProgress >= 0.5f -> detectedGreen.copy(alpha = 0.88f)
+                        detectEnabled && autoSnapEnabled && stabilityProgress >= 0.5f -> detectedGreen.copy(alpha = 0.88f)
                         detectEnabled && detectedQuad != null -> Color.Black.copy(alpha = 0.65f)
                         else -> Color.Black.copy(alpha = 0.48f)
                     },
@@ -707,9 +985,14 @@ fun CameraScannerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = if (detectEnabled) Icons.Outlined.AutoFixHigh else Icons.Outlined.CropFree,
+                            imageVector = when (engineMode) {
+                                ScanEngineMode.DOCUMENTS -> Icons.Outlined.Description
+                                ScanEngineMode.BOOK -> Icons.Outlined.MenuBook
+                                ScanEngineMode.EDGES -> Icons.Outlined.SquareFoot
+                                ScanEngineMode.MANUAL -> Icons.Outlined.CropFree
+                            },
                             contentDescription = null,
-                            tint = if (detectEnabled && detectedQuad != null) Color.White else Color.White.copy(alpha = 0.8f),
+                            tint = if (detectEnabled && detectedQuad != null) Color.White else Color.White.copy(alpha = 0.85f),
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
@@ -776,6 +1059,59 @@ fun CameraScannerScreen(
                 }
             }
 
+            // Strict Manual Scan Target / Engine Selector (runs ONLY the selected model)
+            if (hasCameraPermission && cameraError == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp)
+                        .testTag("camera_engine_mode_selector"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ScanEngineMode.entries.forEach { option ->
+                        val selected = engineMode == option
+                        val icon = when (option) {
+                            ScanEngineMode.DOCUMENTS -> Icons.Outlined.Description
+                            ScanEngineMode.BOOK -> Icons.Outlined.MenuBook
+                            ScanEngineMode.EDGES -> Icons.Outlined.SquareFoot
+                            ScanEngineMode.MANUAL -> Icons.Outlined.CropFree
+                        }
+                        Surface(
+                            onClick = { engineMode = option },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (selected) accentColor else Color.White.copy(alpha = 0.12f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) accentColor else Color.White.copy(alpha = 0.22f),
+                            ),
+                            modifier = Modifier.testTag("camera_engine_${option.name.lowercase()}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = option.label,
+                                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.80f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.84f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -824,7 +1160,7 @@ fun CameraScannerScreen(
                             },
                             style = Stroke(width = stroke),
                         )
-                        if (scanMode == CameraScanMode.AUTO_CAPTURE && stabilityProgress > 0.02f) {
+                        if (detectEnabled && autoSnapEnabled && stabilityProgress > 0.02f) {
                             drawArc(
                                 color = detectedGreen,
                                 startAngle = -90f,
@@ -884,25 +1220,7 @@ fun CameraScannerScreen(
                 } else {
                     Surface(
                         onClick = {
-                            if (isCapturing || !hasCameraPermission || cameraError != null) return@Surface
-                            isCapturing = true
-                            val outFile = createTempFile()
-                            val outputOptions = ImageCapture.OutputFileOptions.Builder(outFile).build()
-                            imageCapture.takePicture(
-                                outputOptions,
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageSavedCallback {
-                                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                        isCapturing = false
-                                        onAnalyzeWithAi(outFile.absolutePath)
-                                    }
-
-                                    override fun onError(exception: ImageCaptureException) {
-                                        isCapturing = false
-                                        outFile.delete()
-                                    }
-                                },
-                            )
+                            performCapture(forceManualQuad = true, sendToAi = true)
                         },
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primary,

@@ -72,6 +72,7 @@ import com.example.data.CropQuad
 import com.example.data.NormalizedPoint
 import com.example.data.OverlaySerializer
 import com.example.data.PageEntity
+import com.example.data.ScanEngineMode
 import com.example.engine.ImagePipeline
 import kotlin.math.hypot
 import kotlin.math.min
@@ -383,60 +384,16 @@ fun CropPerspectiveOverlay(
                     Surface(
                         onClick = {
                             val bmp = rawBitmap ?: return@Surface
-                            detectMessage = "Asking Gemini AI for exact page corners…"
-                            scope.launch {
-                                try {
-                                    val aiRes = com.example.engine.AiScanEngine.analyzeDocumentImage(bmp)
-                                    val first = aiRes.documents.firstOrNull()
-                                    if (first != null) {
-                                        quad = first.cropQuad
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        detectMessage = "AI locked: ${first.label} (${aiRes.qualityScore}/10)"
-                                    } else {
-                                        detectMessage = "AI didn't find page edges — drag corners manually"
-                                    }
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    detectMessage = e.localizedMessage ?: "AI detect failed — use Edge or manual drag"
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = coralColor.copy(alpha = 0.28f),
-                        border = BorderStroke(1.dp, coralColor),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .testTag("crop_ai_detect_btn"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "AI",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            val bmp = rawBitmap ?: return@Surface
                             scope.launch {
                                 val detected = withContext(Dispatchers.Default) {
-                                    DocumentCornerDetector.detectFromBitmapWithConfidence(bmp)
+                                    DocumentCornerDetector.detectFromBitmapWithConfidence(bmp, ScanEngineMode.DOCUMENTS)
                                 }
                                 if (detected != null) {
                                     quad = detected.quad.copy(dewarpEnabled = quad.dewarpEnabled)
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    detectMessage = "${detected.source.label} snapped corners"
+                                    detectMessage = "DocAligner AI locked corners"
                                 } else {
-                                    detectMessage = "Couldn't detect edges — try AI or drag manually"
+                                    detectMessage = "DocAligner AI found no document — drag corners manually or try OpenCV"
                                 }
                             }
                         },
@@ -445,17 +402,101 @@ fun CropPerspectiveOverlay(
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("crop_auto_detect_btn"),
+                            .testTag("crop_docaligner_detect_btn"),
                     ) {
                         Text(
-                            text = "Auto",
+                            text = "DocAligner",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
-                            modifier = Modifier.padding(vertical = 10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
 
+                    Surface(
+                        onClick = {
+                            val bmp = rawBitmap ?: return@Surface
+                            scope.launch {
+                                val detected = withContext(Dispatchers.Default) {
+                                    DocumentCornerDetector.detectFromBitmapWithConfidence(bmp, ScanEngineMode.EDGES)
+                                }
+                                if (detected != null) {
+                                    quad = detected.quad.copy(dewarpEnabled = quad.dewarpEnabled)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    detectMessage = "OpenCV locked sharp edges"
+                                } else {
+                                    detectMessage = "OpenCV found no sharp quad — drag corners manually or try DocAligner"
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("crop_opencv_detect_btn"),
+                    ) {
+                        Text(
+                            text = "OpenCV",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+
+                    Surface(
+                        onClick = {
+                            val bmp = rawBitmap ?: return@Surface
+                            detectMessage = "Asking Gemini AI for exact page corners…"
+                            scope.launch {
+                                try {
+                                    val aiRes = com.example.engine.AiScanEngine.analyzeDocumentImage(bmp)
+                                    val first = aiRes.documents.firstOrNull()
+                                    if (first != null) {
+                                        quad = first.cropQuad.copy(dewarpEnabled = quad.dewarpEnabled)
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        detectMessage = "Gemini AI locked: ${first.label} (${aiRes.qualityScore}/10)"
+                                    } else {
+                                        detectMessage = "AI didn't find page edges — drag corners manually"
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    detectMessage = e.localizedMessage ?: "AI detect failed — try DocAligner or OpenCV"
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = coralColor.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, coralColor),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("crop_ai_detect_btn"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Gemini AI",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Surface(
                         onClick = {
                             val next = !quad.dewarpEnabled
@@ -474,14 +515,14 @@ fun CropPerspectiveOverlay(
                             if (quad.dewarpEnabled) coralColor else Color.White.copy(alpha = 0.25f),
                         ),
                         modifier = Modifier
-                            .weight(1.1f)
+                            .weight(1.2f)
                             .testTag("crop_dewarp_toggle_btn"),
                     ) {
                         Text(
-                            text = if (quad.dewarpEnabled) "Dewarp ✓" else "Dewarp",
+                            text = if (quad.dewarpEnabled) "Book Dewarp ✓" else "Book Dewarp",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
-                            modifier = Modifier.padding(vertical = 10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
@@ -499,13 +540,13 @@ fun CropPerspectiveOverlay(
                             shape = RoundedCornerShape(12.dp),
                             color = Color.White.copy(alpha = 0.1f),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier.weight(0.8f),
+                            modifier = Modifier.weight(0.9f),
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White,
-                                modifier = Modifier.padding(vertical = 10.dp),
+                                modifier = Modifier.padding(vertical = 12.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             )
                         }

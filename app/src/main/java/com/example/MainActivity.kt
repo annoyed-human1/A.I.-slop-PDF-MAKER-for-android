@@ -19,7 +19,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.example.ui.AiScanTarget
 import com.example.ui.CameraMode
 import com.example.ui.FolioViewModel
@@ -48,8 +51,10 @@ class MainActivity : ComponentActivity() {
         // CRITICAL: Initialize Firebase App Check with launch intent BEFORE Compose UI or ViewModels.
         configureAppCheck(this, intent)
 
-        // Initialize bundled DocAligner LCNet-100 + OpenCV engines locally for in-app document detection.
-        com.example.engine.DocumentCornerDetector.ensureInitialized(applicationContext)
+        // Initialize bundled DocAligner LCNet-100 off the main thread for fast cold start.
+        lifecycleScope.launch(Dispatchers.Default) {
+            com.example.engine.DocumentCornerDetector.ensureInitialized(applicationContext)
+        }
 
         enableEdgeToEdge()
         setContent {

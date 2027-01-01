@@ -6,21 +6,21 @@ import android.graphics.Matrix
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.example.data.CropQuad
+import com.example.data.ScanEngineMode
 import java.nio.ByteBuffer
 
 /**
- * Modular hybrid document detection coordinator:
- *  1. Primary Engine : DocAligner LCNet-100 (Apache-2.0, LiteRT 2.3.2 CompiledModel CPU)
- *     — excels on bent/folded/curled textbook pages, white-on-white paper, shadows, & fingers.
- *  2. Fallback Engine: OpenCV 4.12.0 multi-channel Canny + CLAHE + Otsu/Adaptive + HoughLinesP
- *     — kicks in automatically if DocAligner returns null or low confidence (< 0.35f).
+ * Strict manual-selection document detection coordinator:
+ *  - DOCUMENTS / BOOK -> runs ONLY DocAligner LCNet-100 (LiteRT 2.3.2 CompiledModel CPU)
+ *  - EDGES            -> runs ONLY OpenCV 4.12.0 (Canny + CLAHE + Otsu/Adaptive + HoughLinesP)
+ *  - MANUAL           -> runs NO detector
  *
+ * Zero cross-engine fallback so models never compete, flicker, or confuse each other.
  * Zero cloud dependency, zero external Play Services delegate UI.
  */
 object DocumentCornerDetector {
 
     private const val TAG = "DocumentCornerDetector"
-    private const val PRIMARY_MIN_CONFIDENCE = 0.35f
 
     typealias DetectionResult = QuadMath.DetectionResult
     typealias TrackedState = QuadMath.TrackedState
@@ -46,7 +46,7 @@ object DocumentCornerDetector {
                 if (!modelInitAttempted) {
                     modelInitAttempted = true
                     docAligner = DocAlignerEngine.create(ctx)
-                    Log.i(TAG, "Hybrid detector ready — DocAligner=${docAligner != null}, OpenCV=$cvReady")
+                    Log.i(TAG, "Engines ready — DocAligner=${docAligner != null}, OpenCV=$cvReady")
                 }
             }
         }
@@ -55,80 +55,91 @@ object DocumentCornerDetector {
 
     fun isNeuralEngineReady(): Boolean = docAligner != null
 
-    fun isEngineReady(): Boolean = docAligner != null || OpenCvFallbackDetector.isReady()
+    fun isOpenCvReady(): Boolean = OpenCvFallbackDetector.isReady()
+
+    fun isEngineReady(mode: ScanEngineMode = ScanEngineMode.DOCUMENTS): Boolean = when (mode) {
+        ScanEngineMode.DOCUMENTS, ScanEngineMode.BOOK -> docAligner != null
+        ScanEngineMode.EDGES -> OpenCvFallbackDetector.isReady()
+        ScanEngineMode.MANUAL -> true
+    }
 
     /**
      * Analyzes a live CameraX RGBA_8888 [ImageProxy] respecting the shared [ViewPort] cropRect
-     * and rotationDegrees. Uses DocAligner first, then OpenCV fallback only when needed.
+     * and rotationDegrees. Strictly runs ONLY the engine assigned to [engineMode].
      */
-    fun detectFromRgbaImageProxy(imageProxy: ImageProxy): DetectionResult? {
+    fun detectFromRgbaImageProxy(
+        imageProxy: ImageProxy,
+        engineMode: ScanEngineMode = ScanEngineMode.DOCUMENTS,
+    ): DetectionResult? {
+        if (engineMode == ScanEngineMode.MANUAL) return null
         ensureInitialized()
         val plane = imageProxy.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val crop = imageProxy.cropRect
         val rot = ((imageProxy.imageInfo.rotationDegrees % 360) + 360) % 360
 
-        val primary = docAligner?.detectFromRgbaBuffer(
-            rgbaBuffer = buffer,
-            width = imageProxy.width,
-            height = imageProxy.height,
-            rowStride = plane.rowStride,
-            pixelStride = plane.pixelStride,
-            cropLeft = crop.left,
-            cropTop = crop.top,
-            cropRight = crop.right,
-            cropBottom = crop.bottom,
-            rotationDegrees = rot,
-        )
-        if (primary != null && primary.confidence >= PRIMARY_MIN_CONFIDENCE) {
-            return primary
-        }
-
-        // Convert only the visible cropRect to a compact upright Bitmap for OpenCV fallback
-        val fallbackBmp = rgbaBufferToCompactUprightBitmap(
-            buffer = buffer,
-            width = imageProxy.width,
-            height = imageProxy.height,
-            rowStride = plane.rowStride,
-            pixelStride = plane.pixelStride,
-            cropLeft = crop.left,
-            cropTop = crop.top,
-            cropRight = crop.right,
-            cropBottom = crop.bottom,
-            rotationDegrees = rot,
-            maxDim = 420,
-        ) ?: return primary
-
-        return try {
-            val cvResult = OpenCvFallbackDetector.detectFromBitmap(fallbackBmp)
-            when {
-                cvResult != null && (primary == null || cvResult.confidence > primary.confidence) -> cvResult
-                else -> primary
+        return when (engineMode) {
+            ScanEngineMode.DOCUMENTS, ScanEngineMode.BOOK -> {
+                docAligner?.detectFromRgbaBuffer(
+                    rgbaBuffer = buffer,
+                    width = imageProxy.width,
+                    height = imageProxy.height,
+                    rowStride = plane.rowStride,
+                    pixelStride = plane.pixelStride,
+                    cropLeft = crop.left,
+                    cropTop = crop.top,
+                    cropRight = crop.right,
+                    cropBottom = crop.bottom,
+                    rotationDegrees = rot,
+                )
             }
-        } finally {
-            fallbackBmp.recycle()
+
+            ScanEngineMode.EDGES -> {
+                val frameBmp = rgbaBufferToCompactUprightBitmap(
+                    buffer = buffer,
+                    width = imageProxy.width,
+                    height = imageProxy.height,
+                    rowStride = plane.rowStride,
+                    pixelStride = plane.pixelStride,
+                    cropLeft = crop.left,
+                    cropTop = crop.top,
+                    cropRight = crop.right,
+                    cropBottom = crop.bottom,
+                    rotationDegrees = rot,
+                    maxDim = 420,
+                ) ?: return null
+                try {
+                    OpenCvFallbackDetector.detectFromBitmap(frameBmp)
+                } finally {
+                    frameBmp.recycle()
+                }
+            }
+
+            ScanEngineMode.MANUAL -> null
         }
     }
 
     /**
-     * Re-detects corners on an upright high-resolution [Bitmap] (used right after photo capture
-     * and by the Resize/Crop screen's Auto button).
+     * Re-detects corners on an upright high-resolution [Bitmap] strictly using the engine
+     * assigned to [engineMode] (used right after photo capture and by Resize/Crop controls).
      */
-    fun detectFromBitmapWithConfidence(bitmap: Bitmap): DetectionResult? {
+    fun detectFromBitmapWithConfidence(
+        bitmap: Bitmap,
+        engineMode: ScanEngineMode = ScanEngineMode.DOCUMENTS,
+    ): DetectionResult? {
+        if (engineMode == ScanEngineMode.MANUAL) return null
         ensureInitialized()
-        val primary = docAligner?.detect(bitmap)
-        if (primary != null && primary.confidence >= PRIMARY_MIN_CONFIDENCE) {
-            return primary
-        }
-        val cvResult = OpenCvFallbackDetector.detectFromBitmap(bitmap)
-        return when {
-            cvResult != null && (primary == null || cvResult.confidence > primary.confidence) -> cvResult
-            else -> primary
+        return when (engineMode) {
+            ScanEngineMode.DOCUMENTS, ScanEngineMode.BOOK -> docAligner?.detect(bitmap)
+            ScanEngineMode.EDGES -> OpenCvFallbackDetector.detectFromBitmap(bitmap)
+            ScanEngineMode.MANUAL -> null
         }
     }
 
-    fun detectFromBitmap(bitmap: Bitmap): CropQuad? =
-        detectFromBitmapWithConfidence(bitmap)?.quad
+    fun detectFromBitmap(
+        bitmap: Bitmap,
+        engineMode: ScanEngineMode = ScanEngineMode.DOCUMENTS,
+    ): CropQuad? = detectFromBitmapWithConfidence(bitmap, engineMode)?.quad
 
     private fun rgbaBufferToCompactUprightBitmap(
         buffer: ByteBuffer,

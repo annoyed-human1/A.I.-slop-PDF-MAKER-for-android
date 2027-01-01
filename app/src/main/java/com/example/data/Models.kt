@@ -100,6 +100,30 @@ enum class CameraScanMode(val label: String) {
     MANUAL("Manual"),
 }
 
+enum class ScanEngineMode(
+    val label: String,
+    val engineName: String,
+    val autoDewarp: Boolean = false,
+) {
+    DOCUMENTS(
+        label = "Document",
+        engineName = "DocAligner AI",
+    ),
+    BOOK(
+        label = "Book",
+        engineName = "DocAligner + Dewarp",
+        autoDewarp = true,
+    ),
+    EDGES(
+        label = "Sharp Edge",
+        engineName = "OpenCV",
+    ),
+    MANUAL(
+        label = "Manual",
+        engineName = "Manual",
+    ),
+}
+
 enum class HomeLayoutMode(val label: String) {
     BLOCKS("Blocks"),
     LIST("List"),
