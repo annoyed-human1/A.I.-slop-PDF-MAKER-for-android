@@ -95,28 +95,45 @@ class DocAlignerEngine private constructor(
                 val rot = ((rotationDegrees % 360) + 360) % 360
 
                 var outIdx = 0
+                val halfStep = 0.25f / INPUT_SIZE
+                val maxSrcX = safeR - 1
+                val maxSrcY = safeB - 1
                 for (dy in 0 until INPUT_SIZE) {
                     val v = (dy + 0.5f) / INPUT_SIZE
                     for (dx in 0 until INPUT_SIZE) {
                         val u = (dx + 0.5f) / INPUT_SIZE
-                        // Map upright normalized (u, v) back into unrotated crop coordinates
-                        val (cu, cv) = when (rot) {
-                            90 -> v to (1f - u)
-                            180 -> (1f - u) to (1f - v)
-                            270 -> (1f - v) to u
-                            else -> u to v
+                        var rSum = 0
+                        var gSum = 0
+                        var bSum = 0
+                        var count = 0
+                        for (syOff in -1..1 step 2) {
+                            val vs = (v + syOff * halfStep).coerceIn(0f, 0.9999f)
+                            for (sxOff in -1..1 step 2) {
+                                val us = (u + sxOff * halfStep).coerceIn(0f, 0.9999f)
+                                // Map upright normalized (us, vs) back into unrotated crop coordinates
+                                val (cu, cv) = when (rot) {
+                                    90 -> vs to (1f - us)
+                                    180 -> (1f - us) to (1f - vs)
+                                    270 -> (1f - vs) to us
+                                    else -> us to vs
+                                }
+                                val sx = (safeL + (cu * cropW).toInt()).coerceIn(safeL, maxSrcX)
+                                val sy = (safeT + (cv * cropH).toInt()).coerceIn(safeT, maxSrcY)
+                                val offset = sy * rowStride + sx * pixelStride
+                                if (offset + 2 < limit) {
+                                    rSum += rgbaBuffer.get(offset).toInt() and 0xFF
+                                    gSum += rgbaBuffer.get(offset + 1).toInt() and 0xFF
+                                    bSum += rgbaBuffer.get(offset + 2).toInt() and 0xFF
+                                    count++
+                                }
+                            }
                         }
-                        val sx = (safeL + (cu * cropW).toInt()).coerceIn(safeL, safeR - 1)
-                        val sy = (safeT + (cv * cropH).toInt()).coerceIn(safeT, safeB - 1)
-                        val offset = sy * rowStride + sx * pixelStride
-                        if (offset + 2 < limit) {
-                            val r = rgbaBuffer.get(offset).toInt() and 0xFF
-                            val g = rgbaBuffer.get(offset + 1).toInt() and 0xFF
-                            val b = rgbaBuffer.get(offset + 2).toInt() and 0xFF
+                        if (count > 0) {
+                            val inv = INV_255 / count
                             // BGR order, 0..1 normalized
-                            inputFloatBuffer[outIdx++] = b * INV_255
-                            inputFloatBuffer[outIdx++] = g * INV_255
-                            inputFloatBuffer[outIdx++] = r * INV_255
+                            inputFloatBuffer[outIdx++] = bSum * inv
+                            inputFloatBuffer[outIdx++] = gSum * inv
+                            inputFloatBuffer[outIdx++] = rSum * inv
                         } else {
                             inputFloatBuffer[outIdx++] = 0f
                             inputFloatBuffer[outIdx++] = 0f

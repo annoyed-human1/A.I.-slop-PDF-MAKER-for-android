@@ -19,7 +19,9 @@ object QuadMath {
 
     const val HEATMAP_SIZE = 128
     const val HEATMAP_CHANNELS = 4
-    const val BLOB_THRESHOLD = 0.30f
+    const val BLOB_THRESHOLD = 0.24f
+    private const val PEAK_FALLBACK_THRESHOLD = 0.14f
+    private const val MIN_MEAN_PEAK = 0.24f
 
     enum class DetectionSource(val label: String) {
         DOC_ALIGNER("DocAligner AI"),
@@ -135,18 +137,55 @@ object QuadMath {
                 }
             }
 
-            if (bestArea == 0 || bestWeightSum <= 0.0) return null
-
-            val nx = ((bestWeightedX / bestWeightSum) / (width - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
-            val ny = ((bestWeightedY / bestWeightSum) / (height - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
-            corners.add(NormalizedPoint(nx, ny))
-            peakSum += bestPeak
+            if (bestArea == 0 || bestWeightSum <= 0.0) {
+                // Soft fallback: if one corner slightly dipped below threshold (dim/tilted page),
+                // use the weighted 3x3 neighborhood around the global peak if it's still meaningful.
+                var peakIdx = -1
+                var peakVal = 0f
+                for (idx in 0 until totalPixels) {
+                    val p = heatmaps[idx * HEATMAP_CHANNELS + ch]
+                    if (p > peakVal) {
+                        peakVal = p
+                        peakIdx = idx
+                    }
+                }
+                if (peakIdx < 0 || peakVal < PEAK_FALLBACK_THRESHOLD) return null
+                val pcx = peakIdx % width
+                val pcy = peakIdx / width
+                var wSum = 0.0
+                var wx = 0.0
+                var wy = 0.0
+                for (dy in -2..2) {
+                    val yy = (pcy + dy).coerceIn(0, height - 1)
+                    for (dx in -2..2) {
+                        val xx = (pcx + dx).coerceIn(0, width - 1)
+                        val p = heatmaps[(yy * width + xx) * HEATMAP_CHANNELS + ch].toDouble()
+                        if (p > 0.04) {
+                            wSum += p
+                            wx += xx * p
+                            wy += yy * p
+                        }
+                    }
+                }
+                if (wSum <= 0.0) return null
+                val nx = ((wx / wSum) / (width - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+                val ny = ((wy / wSum) / (height - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+                corners.add(NormalizedPoint(nx, ny))
+                peakSum += peakVal
+            } else {
+                val nx = ((bestWeightedX / bestWeightSum) / (width - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+                val ny = ((bestWeightedY / bestWeightSum) / (height - 1).coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+                corners.add(NormalizedPoint(nx, ny))
+                peakSum += bestPeak
+            }
         }
+
+        val meanPeak = (peakSum / 4f).coerceIn(0f, 1f)
+        if (meanPeak < MIN_MEAN_PEAK) return null
 
         val ordered = orderCornersClockwise(corners) ?: return null
         if (!isValidConvexDocumentQuad(ordered)) return null
 
-        val meanPeak = (peakSum / 4f).coerceIn(0f, 1f)
         val area = polygonArea(ordered)
         val areaBonus = when {
             area in 0.14f..0.88f -> 0.10f
@@ -258,7 +297,7 @@ object QuadMath {
      * and computes auto-capture stability progress (0..1).
      */
     class CornerTracker(
-        private val maxMissedFrames: Int = 4,
+        private val maxMissedFrames: Int = 6,
         private val steadyThresholdNorm: Float = 0.028f,
         private val steadyFramesNeeded: Int = 5, // ~1.1s at 4-5 fps rate-limited inference
     ) {

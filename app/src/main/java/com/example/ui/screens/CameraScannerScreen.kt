@@ -23,6 +23,8 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
@@ -35,9 +37,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -100,18 +104,21 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.CameraAspectRatio
 import com.example.data.CropQuad
 import com.example.data.ScanEngineMode
 import com.example.engine.DocumentCornerDetector
@@ -180,6 +187,7 @@ fun CameraScannerScreen(
     val capturedItems = remember { mutableStateListOf<Pair<String, CropQuad?>>() }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var engineMode by remember { mutableStateOf(ScanEngineMode.DOCUMENTS) }
+    var aspectRatio by remember { mutableStateOf(CameraAspectRatio.RATIO_4_3) }
     var autoSnapEnabled by remember { mutableStateOf(true) }
     var detectedQuad by remember { mutableStateOf<CropQuad?>(null) }
     var detectionConfidence by remember { mutableFloatStateOf(0f) }
@@ -190,6 +198,7 @@ fun CameraScannerScreen(
     var showShutterFlash by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var focusUiState by remember { mutableStateOf(FocusUiState.IDLE) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var lastFocusNorm by remember { mutableStateOf<Offset?>(null) }
@@ -199,6 +208,8 @@ fun CameraScannerScreen(
 
     val detectEnabled = engineMode != ScanEngineMode.MANUAL
     val currentEngineMode by rememberUpdatedState(engineMode)
+    val currentAspectRatio by rememberUpdatedState(aspectRatio)
+    val currentViewfinderSize by rememberUpdatedState(viewfinderSize)
     val currentAutoSnapEnabled by rememberUpdatedState(autoSnapEnabled)
     val currentIsCapturing by rememberUpdatedState(isCapturing)
     val currentDetectedQuad by rememberUpdatedState(detectedQuad)
@@ -220,15 +231,28 @@ fun CameraScannerScreen(
         onDispose { analysisExecutor.shutdownNow() }
     }
 
-    val imageCapture = remember {
+    val aspectRatioStrategy = remember(aspectRatio) {
+        when (aspectRatio) {
+            CameraAspectRatio.RATIO_4_3, CameraAspectRatio.RATIO_1_1 ->
+                AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            CameraAspectRatio.RATIO_16_9, CameraAspectRatio.FULL ->
+                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        }
+    }
+
+    val imageCapture = remember(aspectRatioStrategy) {
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspectRatioStrategy)
+            .build()
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(resolutionSelector)
             .setJpegQuality(95)
             .setFlashMode(flashMode)
             .build()
     }
 
-    LaunchedEffect(flashMode) {
+    LaunchedEffect(flashMode, imageCapture) {
         imageCapture.flashMode = flashMode
     }
 
@@ -239,14 +263,21 @@ fun CameraScannerScreen(
         }
     }
 
-    LaunchedEffect(engineMode) {
-        // Strictly reset tracking state whenever user switches scan engine so old outlines never linger
+    LaunchedEffect(engineMode, aspectRatio) {
+        // Strictly reset tracking state whenever user switches scan engine or aspect ratio
         cornerTracker.reset()
         lastAnalysisTs.set(0L)
         detectedQuad = null
         detectionConfidence = 0f
         detectionSource = QuadMath.DetectionSource.NONE
         stabilityProgress = 0f
+    }
+
+    LaunchedEffect(aspectRatio) {
+        focusLocked = false
+        focusUiState = FocusUiState.IDLE
+        showFocusReticle = false
+        lastFocusNorm = null
     }
 
     LaunchedEffect(autoSnapEnabled) {
@@ -382,6 +413,8 @@ fun CameraScannerScreen(
         shotMode: ScanEngineMode,
         sendToAi: Boolean = false,
     ) {
+        val shotAspect = currentAspectRatio
+        val shotVfSize = currentViewfinderSize
         val capturedQuad = if (!forceManualQuad && shotMode != ScanEngineMode.MANUAL) {
             currentDetectedQuad
         } else {
@@ -396,13 +429,27 @@ fun CameraScannerScreen(
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (sendToAi) {
-                        isCapturing = false
-                        onAnalyzeWithAi(outFile.absolutePath)
-                        return
-                    }
-                    // Re-detect corners strictly with the engine selected when the shutter fired
                     scope.launch {
+                        // Crop saved JPEG to match exact visible viewfinder ratio (native 4:3 stays untouched!)
+                        val targetRatio = when {
+                            shotAspect.portraitRatio > 0f -> shotAspect.portraitRatio
+                            shotVfSize.width > 0 && shotVfSize.height > 0 ->
+                                shotVfSize.width.toFloat() / shotVfSize.height.toFloat()
+                            else -> 0f
+                        }
+                        if (targetRatio > 0.1f) {
+                            withContext(Dispatchers.IO) {
+                                ImagePipeline.cropFileToAspectRatio(outFile.absolutePath, targetRatio)
+                            }
+                        }
+
+                        if (sendToAi) {
+                            isCapturing = false
+                            onAnalyzeWithAi(outFile.absolutePath)
+                            return@launch
+                        }
+
+                        // Re-detect corners strictly with the engine selected when the shutter fired
                         val finalQuad = if (!forceManualQuad && shotMode != ScanEngineMode.MANUAL) {
                             val detected = withContext(Dispatchers.Default) {
                                 val photoBmp = ImagePipeline.decodeOrientedBitmap(outFile.absolutePath, 1024)
@@ -495,7 +542,7 @@ fun CameraScannerScreen(
             .testTag("camera_scanner_screen"),
     ) {
         if (hasCameraPermission && cameraError == null) {
-            DisposableEffect(lifecycleOwner, previewViewRef, detectEnabled) {
+            DisposableEffect(lifecycleOwner, previewViewRef, detectEnabled, aspectRatio, imageCapture) {
                 val view = previewViewRef ?: return@DisposableEffect onDispose {}
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -509,18 +556,31 @@ fun CameraScannerScreen(
                             runCatching {
                                 val provider = cameraProviderFuture.get()
                                 val displayRotation = view.display?.rotation ?: Surface.ROTATION_0
+                                val resSelector = ResolutionSelector.Builder()
+                                    .setAspectRatioStrategy(aspectRatioStrategy)
+                                    .build()
                                 val preview = Preview.Builder()
                                     .setTargetRotation(displayRotation)
+                                    .setResolutionSelector(resSelector)
                                     .build()
                                     .also { it.surfaceProvider = view.surfaceProvider }
 
                                 imageCapture.targetRotation = displayRotation
 
-                                // Share one ViewPort across Preview, Analysis, and Capture so corners align 1:1
-                                val sharedViewPort = view.viewPort ?: ViewPort.Builder(
-                                    Rational(view.width.coerceAtLeast(3), view.height.coerceAtLeast(4)),
-                                    displayRotation,
-                                ).setScaleType(ViewPort.FILL_CENTER).build()
+                                // Match ViewPort strictly to the exact rendered viewfinder box (4:3, 16:9, 1:1, or Full)
+                                val vpWidth = view.width.coerceAtLeast(3)
+                                val vpHeight = view.height.coerceAtLeast(4)
+                                val sharedViewPort = if (aspectRatio.portraitRatio > 0f) {
+                                    val rNum = (aspectRatio.portraitRatio * 1000f).toInt().coerceAtLeast(1)
+                                    ViewPort.Builder(Rational(rNum, 1000), displayRotation)
+                                        .setScaleType(ViewPort.FILL_CENTER)
+                                        .build()
+                                } else {
+                                    view.viewPort ?: ViewPort.Builder(
+                                        Rational(vpWidth, vpHeight),
+                                        displayRotation,
+                                    ).setScaleType(ViewPort.FILL_CENTER).build()
+                                }
 
                                 val useCaseGroupBuilder = UseCaseGroup.Builder()
                                     .setViewPort(sharedViewPort)
@@ -531,6 +591,7 @@ fun CameraScannerScreen(
                                     val analyzer = ImageAnalysis.Builder()
                                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                                         .setTargetRotation(displayRotation)
+                                        .setResolutionSelector(resSelector)
                                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                         .build()
                                     analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
@@ -618,36 +679,63 @@ fun CameraScannerScreen(
                 }
             }
 
-            AndroidView(
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        previewViewRef = this
-                    }
-                },
+            // Frame the PreviewView, Tap-to-Focus, Quad Overlay & Focus Reticle in ONE exact aspect-ratio box
+            // so what you see matches 1:1 with live detection AND saved JPEG (no surprise outer crop!).
+            BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                val frameModifier = if (aspectRatio.portraitRatio > 0f) {
+                    val desired = aspectRatio.portraitRatio
+                    val availW = maxWidth
+                    val availH = maxHeight
+                    val containerRatio = if (availH.value > 0f) availW.value / availH.value else 0.5f
+                    val fitW = if (containerRatio > desired) availH * desired else availW
+                    val fitH = if (containerRatio > desired) availH else availW / desired
+                    val shiftBottom = if (desired > containerRatio * 1.15f) 84.dp else 0.dp
+                    Modifier
+                        .padding(bottom = shiftBottom)
+                        .size(width = fitW, height = fitH)
+                } else {
+                    Modifier.fillMaxSize()
+                }
 
-            // Tap anywhere on the preview to focus & meter cleanly (behind top/bottom controls)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { tapOffset ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            focusAtPixel(
-                                pixel = tapOffset,
-                                lock = focusLocked,
-                                displayReticle = true,
-                            )
-                        }
-                    }
-                    .testTag("camera_tap_focus_layer"),
-            )
+                Box(
+                    modifier = frameModifier
+                        .clip(if (aspectRatio == CameraAspectRatio.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(10.dp))
+                        .onSizeChanged { viewfinderSize = it }
+                        .testTag("camera_viewfinder_frame"),
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PreviewView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                previewViewRef = this
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    // Tap anywhere inside the viewfinder to focus & meter cleanly (behind top/bottom controls)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures { tapOffset ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    focusAtPixel(
+                                        pixel = tapOffset,
+                                        lock = focusLocked,
+                                        displayReticle = true,
+                                    )
+                                }
+                            }
+                            .testTag("camera_tap_focus_layer"),
+                    )
 
             // Live 4-Corner Polygon Overlay (with confidence tint + corner handles) OR Manual Reticle
             val animatedPolyColor by animateColorAsState(
@@ -769,6 +857,8 @@ fun CameraScannerScreen(
                         .background(Color.White.copy(alpha = 0.55f)),
                 )
             }
+                } // end viewfinder frame Box
+            } // end BoxWithConstraints
         } else {
             Column(
                 modifier = Modifier
@@ -1053,6 +1143,38 @@ fun CameraScannerScreen(
                                 text = "Undo Last",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact Aspect Ratio Selector (4:3 default matches sensor native FOV so you can get closer)
+            if (hasCameraPermission && cameraError == null) {
+                Row(
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                        .padding(3.dp)
+                        .testTag("camera_aspect_ratio_selector"),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CameraAspectRatio.entries.forEach { ratio ->
+                        val selected = aspectRatio == ratio
+                        Surface(
+                            onClick = { aspectRatio = ratio },
+                            shape = RoundedCornerShape(13.dp),
+                            color = if (selected) Color.White.copy(alpha = 0.92f) else Color.Transparent,
+                            modifier = Modifier.testTag("camera_ratio_${ratio.name.lowercase()}"),
+                        ) {
+                            Text(
+                                text = ratio.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (selected) Color.Black else Color.White.copy(alpha = 0.82f),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
                     }

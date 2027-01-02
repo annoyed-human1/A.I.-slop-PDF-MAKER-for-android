@@ -164,6 +164,65 @@ object ImagePipeline {
         }
     }
 
+    /**
+     * Center-crops a saved JPEG file to match [targetWidthOverHeight] (e.g., 3/4 for portrait 4:3,
+     * 9/16 for portrait 16:9, 1.0 for square). Skips re-encoding if already within 2.5% so native
+     * 4:3 captures keep 100% original sensor quality.
+     */
+    fun cropFileToAspectRatio(path: String, targetWidthOverHeight: Float): Boolean {
+        if (targetWidthOverHeight <= 0.1f) return false
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+
+            val rot = when (ExifInterface(path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+            val uprightW = if (rot == 90 || rot == 270) bounds.outHeight else bounds.outWidth
+            val uprightH = if (rot == 90 || rot == 270) bounds.outWidth else bounds.outHeight
+            val currentRatio = uprightW.toFloat() / uprightH.toFloat()
+            val diff = kotlin.math.abs(currentRatio - targetWidthOverHeight) / targetWidthOverHeight
+            if (diff <= 0.025f) return false
+
+            val oriented = decodeOrientedBitmap(path, maxDimension = 3200) ?: return false
+            val cropped = try {
+                val bmpW = oriented.width
+                val bmpH = oriented.height
+                val bmpRatio = bmpW.toFloat() / bmpH.toFloat()
+                val cropW: Int
+                val cropH: Int
+                if (bmpRatio > targetWidthOverHeight) {
+                    cropH = bmpH
+                    cropW = (bmpH * targetWidthOverHeight).roundToInt().coerceIn(1, bmpW)
+                } else {
+                    cropW = bmpW
+                    cropH = (bmpW / targetWidthOverHeight).roundToInt().coerceIn(1, bmpH)
+                }
+                val startX = ((bmpW - cropW) / 2).coerceAtLeast(0)
+                val startY = ((bmpH - cropH) / 2).coerceAtLeast(0)
+                Bitmap.createBitmap(oriented, startX, startY, cropW, cropH)
+            } finally {
+                // Only recycle oriented later if cropped is a distinct instance
+            }
+            try {
+                File(path).outputStream().use { out ->
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                }
+                true
+            } finally {
+                if (cropped !== oriented) cropped.recycle()
+                oriented.recycle()
+            }
+        }.getOrDefault(false)
+    }
+
     fun applyPerspectiveWarp(source: Bitmap, quad: CropQuad): Bitmap {
         if (quad.isFullFrame()) return source
         val w = source.width.toFloat()
